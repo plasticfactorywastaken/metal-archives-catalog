@@ -1,14 +1,14 @@
 # Catalog reconciliation
 
-Checkpoint after completed album import, enrichment and publication on November 27, 2026 UTC (November 26, America/Chicago).
+Checkpoint after upcoming-calendar import and publication on December 1, 2026. Historical album import and enrichment completed November 27, 2026 UTC (November 26, America/Chicago).
 
 [Open the live application](https://plasticfactorywastaken.github.io/metal-archives-catalog/).
 
-The cloud historical band, label and album imports and publication succeeded. The application contains **888,525 imported records**. Finishing these snapshots does not establish complete or current Metal-Archives coverage.
+The cloud historical band, label and album imports and publication succeeded. A separate current Heavy Music HQ calendar now supplies upcoming announcements. The application contains **888,927 imported records**. Finishing these imports does not establish complete or current Metal-Archives coverage.
 
 | Status | Verified result |
 | --- | --- |
-| Unique records | **888,525**: **692,445 albums**, **182,542 bands** and **13,538 labels** |
+| Unique records | **888,927**: **692,445 albums**, **182,542 bands**, **13,538 labels** and **402 upcoming announcements** |
 | Band CSV | 194,196 rows: 182,542 inserted, 11,125 duplicate/existing, 529 invalid skipped |
 | Label CSV | 241,570 rows: 13,538 inserted, 228,032 duplicate/existing |
 | Band/label import | Both pinned Kaggle version-3 files reached EOF |
@@ -17,26 +17,28 @@ The cloud historical band, label and album imports and publication succeeded. Th
 | Source publication dates | Bands/labels: November 9, 2024; albums: August 24, 2026; exact observation dates unknown |
 | Direct live verification | **0%** |
 | Current global coverage | **Unknown** |
-| Unimported scopes | **0 songs**, excluded by user request; artists, relationships, upcoming releases and reviews unavailable |
+| Upcoming calendar | **402** Heavy Music HQ announcements, December 4, 2026–May 21, 2027; explicit hmq: identities; zero parser warnings |
+| Unimported scopes | **0 songs**, excluded by user request; artists, relationships and reviews unavailable |
 | Album filter enrichment | Run **45945489756** completed: **692,445** albums processed, **0** remaining and **0** errors |
 | Inferred band links | **514,342 albums** linked to **134,612 existing bands** by unique exact-name inference; **178,103 albums** remain unlinked |
 | Album year/type | **454,571 albums** have year and type metadata from unique exact band-ID/title matches |
-| Weekly sync | **Enabled**; SYNC_ENABLED=true; Monday 09:17 UTC; source availability still limits updates |
+| Weekly sync | **Enabled**; SYNC_ENABLED=true; Monday 09:17 UTC; independent upcoming-calendar refresh precedes MA probes |
 | Sheets | Native panel metadata updated; API enabled and workbook shared with the service account; worker credential not yet created and entity report tabs still empty |
-| Public site | **363,323,380 bytes** (about **363.3 MB**); **890** gzip entity partitions, within the 900 MB safety guard |
+| Public site | **363,740,354 bytes** (about **363.7 MB**); **891** gzip entity partitions, within the 900 MB safety guard |
 | Paid services or billing | None enabled |
 
-The 529 skipped band rows lacked names or valid stable IDs/source URLs; the album import had no invalid rows. Bounded diagnostics remain in the sync runs. All imported records retain historical provenance and pending verification. Importers discard photo URLs, fetch no images or forum data, and preserve existing entities and manual controls. The album worker projects only album/artist columns and creates no song entities.
+The 529 skipped band rows lacked names or valid stable IDs/source URLs; the album import had no invalid rows. Bounded diagnostics remain in the sync runs. Historical imports retain their snapshot provenance and pending verification; upcoming entries retain separate calendar provenance and source-check timestamps. Importers discard photo URLs, fetch no images or forum data, and preserve existing entities and manual controls. The album worker projects only album/artist columns and creates no song entities.
 
 Band links inferred from unique exact names are explicitly labeled as inference, not direct verification. Duplicate names or ambiguous discography matches remain unknown. Year/type enrichment uses the pinned Kaggle version-3 discography and does not establish current release metadata.
 
 ## Deployment checkpoint
 
 - [Source repository](https://github.com/plasticfactorywastaken/metal-archives-catalog).
-- Deployed source commit: `a686ce27a9529f40ff225b7077139e9cb8e2c45e`.
+- Deployed source commit: `deb3fa00cface6b1e82e81009f9bce65853ee50d`.
+- [Completed upcoming import and publication](https://github.com/plasticfactorywastaken/metal-archives-catalog/actions/runs/46672139288).
 - [Completed album import](https://github.com/plasticfactorywastaken/metal-archives-catalog/actions/runs/45944588602), source commit `cb72e34adcab20989ef68cf3e56d5ef4dbf4f38f`.
 - [Completed band/label import](https://github.com/plasticfactorywastaken/metal-archives-catalog/actions/runs/45937168956).
-- [Checksummed SQLite snapshot](https://github.com/plasticfactorywastaken/metal-archives-catalog/releases/tag/catalog-state-20261127T053205Z-45945489756-1).
+- [Checksummed SQLite snapshot](https://github.com/plasticfactorywastaken/metal-archives-catalog/releases/tag/catalog-state-20261201T145620Z-46672139288-1).
 - [Completed album enrichment and publication](https://github.com/plasticfactorywastaken/metal-archives-catalog/actions/runs/45945489756).
 
 Read the newest completed state checkpoint before the next publication. Publishing workflows restore the newest published `catalog-state-*` release; the snapshot linked above must not replace a newer completed run.
@@ -44,6 +46,8 @@ Read the newest completed state checkpoint before the next publication. Publishi
 Cloud validation exposed a missing lambda parameter when selecting the latest release; it was fixed and a regression test added. Pages also exposed an artifact-visibility delay; publishing workflows now wait for readiness. **Publish saved catalog** rebuilds from persisted state without source requests or reimporting.
 
 ## Validation
+
+The upcoming release change passed **180 Python tests and 23 Node tests** in GitHub Actions, with no skips in the dedicated test workflow. The import restored the November 30 snapshot, fetched the public calendar successfully, inserted 402 upcoming entities, and preserved every existing band, label and album. Deployed runtime files were checked against the tested source. The actual hosted search worker verified all 402 upcoming rows, earliest-date ordering, two distinct 50-row pages, checksums and explicit non-MA provenance. Only the one upcoming partition was fetched for this check; no catalog rows were logged or saved locally. No browser visual inspection was performed in this run.
 
 Synthetic Python and Node tests cover storage, ordered genres, idempotence, overrides, source failures, resume, removals/reappearance, gzip exports, Sheets controls, snapshots, historical imports, artifact readiness, filters and early result cancellation. Album tests also cover projected columns, stable-ID validation, bounded resume, checksums and preserving existing releases.
 
@@ -59,7 +63,7 @@ The pinned Kaggle bands and labels downloads and Hugging Face album files worked
 
 The original Metal-API band probe failed with a connection error; its Swagger endpoint returned HTTP 502. Metal-Archives robots.txt returned HTTP 200, but the permitted detail probe returned HTTP 403 and further catalog requests stopped. No proxy, alternate identity, CAPTCHA bypass, private data, forum or artwork request was used.
 
-Current additions, changes and missing entity scopes require a working permitted live source. Weekly sampling and rotating checks cannot guarantee every change is detected in the same week. Historical import completion is not live verification.
+Heavy Music HQ now supplies current upcoming announcements. Other current Metal-Archives additions, changes and missing entity scopes still require a working permitted live source. Weekly sampling and rotating checks cannot guarantee every change is detected in the same week. Historical import completion is not live verification.
 
 Google Sheets API is enabled in the unbilled project `onyx-virtue-516005-d6`. The existing workbook is shared as Editor with `metal-archives-sheets-sync@onyx-virtue-516005-d6.iam.gserviceaccount.com`; no project IAM roles were granted. The worker credential has not been created. Unattended reporting still requires the `GOOGLE_SERVICE_ACCOUNT_JSON` repository secret and a successful worker report run. The connected account used for setup is not an Actions credential. Never commit or paste keys into chat.
 

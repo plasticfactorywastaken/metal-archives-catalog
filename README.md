@@ -8,6 +8,8 @@ To retry publication after a hosting failure, run **Publish saved catalog**. It 
 
 ## Upcoming albums
 
+**Live now:** 402 upcoming announcements were imported on December 1, 2026, spanning December 4, 2026 through May 21, 2027. The catalog now contains 888,927 records; the existing 692,445 albums, 182,542 bands and 13,538 labels are unchanged.
+
 Open [Upcoming albums](https://plasticfactorywastaken.github.io/metal-archives-catalog/#upcoming) to see the public Heavy Music HQ calendar, ordered by expected release date. It covers metal and related heavy music; inclusion is an announcement, not confirmation that an album has shipped. Dates may change, and coverage is not exhaustive. Past dates leave this view automatically. Album-level releases can include EPs and reissues; individual songs are not imported.
 
 The existing Monday 09:17 UTC workflow refreshes this calendar independently before checking the Metal-Archives sources. It requires no account, API key, paid service or running computer. **Refresh upcoming albums** can also be run manually; changes to its adapter or workflow trigger a cloud refresh and publication. Each run restores the newest saved catalog first. A failed fetch or parser check preserves the last good calendar and reports its age/status.
