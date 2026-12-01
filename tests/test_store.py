@@ -145,6 +145,61 @@ class StoreTests(unittest.TestCase):
             self.store.upsert({"entity_type": kind, "entity_id": "same", "name": f"Synthetic {kind}"}, self.run, verified=True)
         self.assertEqual(self.store.summary()["total_records"], 8)
 
+    def test_calendar_namespace_never_claims_ma_identity_or_verification(self):
+        record = {"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic Future Album",
+                  "source_url": "https://heavymusichq.com/heavy-metal-album-release-calendar/",
+                  "source_system": "Heavy Music HQ", "source_checked_at": "2030-01-01T00:00:00Z",
+                  "expected_release_date": "2030-01-02", "is_upcoming": True}
+        self.store.upsert(record, self.run, source="heavy_music_hq", review_pending=False)
+        value = self.store.get("upcoming", "hmq:fixture")
+        self.assertIsNone(value["ma_url"])
+        self.assertIsNone(value["last_checked"])
+        self.assertEqual(value["verification_status"], "pending")
+        self.assertEqual(self.store.summary()["review_items"], 0)
+        sql_value = self.store.conn.execute("SELECT upcoming_id,ma_release_id,source_checked_at FROM upcoming_releases").fetchone()
+        self.assertEqual(tuple(sql_value), ("hmq:fixture", None, "2030-01-01T00:00:00Z"))
+        run2 = self.store.start_run("weekly")
+        self.assertEqual(self.store.upsert({**record, "source_checked_at": "2030-01-02T00:00:00Z"}, run2,
+                                          source="heavy_music_hq", review_pending=False), "unchanged")
+        self.assertEqual(list(self.store.iter_changes(run2)), [])
+        self.assertEqual(self.store.get("upcoming", "hmq:fixture")["source_checked_at"], "2030-01-02T00:00:00Z")
+        run3 = self.store.start_run("weekly")
+        self.store.upsert({**record, "is_upcoming": False, "lifecycle_status": "date_passed_unconfirmed"},
+                          run3, source="heavy_music_hq", review_pending=False)
+        self.assertEqual(self.store.summary(run3)["weekly"]["upcoming_now_released"], 0)
+        self.assertEqual(self.store.summary(run3)["weekly"]["upcoming_dates_passed_unconfirmed"], 1)
+        self.assertEqual(self.store.get("upcoming", "hmq:fixture")["active_status"], "active")
+        self.assertIsNone(self.store.get("release", "hmq:fixture"))
+        self.store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "lifecycle_status": "withdrawn_unconfirmed"},
+                          self.store.start_run("weekly"), source="heavy_music_hq", review_pending=False)
+        self.assertEqual(self.store.get("upcoming", "hmq:fixture")["source_system"], "Heavy Music HQ")
+
+    def test_upcoming_view_migrates_old_alias_without_losing_entities(self):
+        record = {"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic"}
+        self.store.upsert(record, self.run, review_pending=False)
+        self.store.conn.executescript("DROP VIEW upcoming_releases; CREATE VIEW upcoming_releases AS SELECT entity_id AS ma_release_id FROM entities WHERE entity_type='upcoming';")
+        self.store.close()
+        self.store = Store(self.path)
+        row = self.store.conn.execute("SELECT upcoming_id,ma_release_id FROM upcoming_releases").fetchone()
+        self.assertEqual(tuple(row), ("hmq:fixture", None))
+        self.assertIsNotNone(self.store.get("upcoming", "hmq:fixture"))
+
+    def test_calendar_withdrawal_is_not_expiry_or_confirmed_release(self):
+        record = {"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic", "is_upcoming": True}
+        self.store.upsert(record, self.run, source="heavy_music_hq", review_pending=False)
+        later = self.store.start_run("weekly")
+        self.store.upsert({**record, "is_upcoming": False, "lifecycle_status": "withdrawn_from_calendar"},
+                          later, source="heavy_music_hq", review_pending=False)
+        weekly = self.store.summary(later)["weekly"]
+        self.assertEqual(weekly["upcoming_now_released"], 0)
+        self.assertEqual(weekly["upcoming_dates_passed_unconfirmed"], 0)
+        self.assertEqual(weekly["upcoming_withdrawn_unconfirmed"], 1)
+        past = self.store.start_run("historical_calendar")
+        self.store.upsert({**record, "entity_id": "hmq:past", "is_upcoming": False,
+                           "lifecycle_status": "date_passed_unconfirmed"}, past,
+                          source="heavy_music_hq", review_pending=False)
+        self.assertEqual(self.store.summary(past)["weekly"]["new_upcoming_releases"], 0)
+
     def test_summary_and_run_metrics(self):
         self.store.upsert(band(), self.run, verified=True)
         self.store.finish_run(self.run, status="partial", estimated_coverage=None, estimated_confidence=1.0, records_remaining=None, api_failures=1)

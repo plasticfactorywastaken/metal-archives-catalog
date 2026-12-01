@@ -19,5 +19,7 @@
   "seed_records": [],
   "sheet_id": "1tmIM8FK0fBjg9TR2yQHRsZkciEs7nE8L8qab9T4OUGw",
   "minimum_absence_runs": 3,
-  "include_songs": false
+  "include_songs": false,
+  "upcoming_feed_enabled": true,
+  "upcoming_feed_seconds": 120
 }

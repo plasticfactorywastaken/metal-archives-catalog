@@ -8,6 +8,7 @@
   <title>Metal Catalog · Explorer</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./snapshot.css">
+  <link rel="stylesheet" href="./upcoming.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
@@ -22,6 +23,7 @@
       <div><p class="eyebrow">DISCOVER · CLASSIFY · RECONCILE</p><h1 id="page-title">Catalog explorer<span>.</span></h1><p class="hero-description">Find the records that matter. Keep the original genres, and make classification your own.</p></div>
       <div class="sync-chip"><span class="sync-label">LATEST RUN</span><strong id="last-sync">Not run yet</strong><span id="sync-status">Waiting for catalog data</span></div>
     </section>
+    <nav class="catalog-views" aria-label="Catalog views"><a href="#catalog" id="view-catalog" aria-current="page">Catalog</a><a href="#upcoming" id="view-upcoming">Upcoming albums</a></nav>
     <section id="historical-notice" class="historical-notice" aria-labelledby="historical-title" hidden>
       <span class="historical-badge">HISTORICAL DATA</span>
       <h2 id="historical-title"></h2>
@@ -51,7 +53,7 @@
       <aside class="filters" aria-label="Catalog filters">
         <div class="filter-heading"><h2>Refine results</h2><button type="button" id="reset" class="text-button">Reset</button></div>
         <form id="filters">
-          <label>Entity type<select name="entity_type"><option value="">All entities</option><option value="band">Bands</option><option value="release">Albums / releases</option><option value="label">Labels</option><option value="artist">Artists</option><option value="relationship">Relationships</option><option value="upcoming">Upcoming releases</option><option value="review">Review metadata</option></select></label>
+          <label>Entity type<select name="entity_type"><option value="">All entities</option><option value="band">Bands</option><option value="release">Albums / releases</option><option value="label">Labels</option><option value="artist">Artists</option><option value="relationship">Relationships</option><option value="upcoming">Upcoming albums</option><option value="review">Review metadata</option></select></label>
           <label>Name or stable ID<input name="name" placeholder="Name, title, or source ID" autocomplete="off"></label>
           <details open><summary>Genre &amp; classification</summary><div class="filter-section">
             <label>Primary genre<input name="primary_genre" placeholder="e.g. Death Metal" autocomplete="off"></label>
@@ -84,6 +86,12 @@
       </aside>
       <section class="result-panel" id="results" tabindex="-1" aria-labelledby="results-title">
         <div class="result-toolbar"><div><h2 id="results-title">All records</h2><span id="result-count">Waiting for catalog</span></div><button id="export" type="button" class="secondary-button" disabled>Export matches</button></div>
+        <section id="upcoming-context" class="upcoming-context" aria-label="Upcoming album sources" hidden>
+          <strong id="upcoming-date-label">Soonest first</strong>
+          <p>Announced albums and other releases, including EPs where identified. Dates may change. Past dates and expired announcements are hidden; a passed date does not confirm release.</p>
+          <p>Heavy Music HQ entries use their own <code>hmq:</code> source IDs and await Metal-Archives verification. Genres, country, and release type may be unknown.</p>
+          <span id="upcoming-feed-status"></span> <a href="https://heavymusichq.com/heavy-metal-album-release-calendar/" target="_blank" rel="noopener noreferrer">View source calendar</a>
+        </section>
         <label class="search"><span class="visually-hidden">Search catalog</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" placeholder="Search names, genres, places, and linked records…" autocomplete="off"><kbd>/</kbd></label>
         <div class="scan-status" aria-live="polite"><span id="scan-label">No scan in progress</span><progress id="scan-progress" value="0" max="1" aria-label="Search progress" hidden></progress></div>
         <div class="table-wrap" id="table-wrap" hidden><table><thead><tr><th scope="col">Record</th><th scope="col">Genre</th><th scope="col">Classification</th><th scope="col">Details</th><th scope="col">Verification</th></tr></thead><tbody id="result-rows"></tbody></table></div>

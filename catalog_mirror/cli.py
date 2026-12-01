@@ -16,6 +16,7 @@ from .sync import SyncEngine
 from .snapshot import SnapshotImporter
 from .albums import AlbumSnapshotImporter
 from .album_enrichment import AlbumEnricher
+from .upcoming import run_upcoming_sync
 from .sheets import SheetsClient, apply_controls, controls_settings, report_tables, HEADERS, TAB_ORDER
 
 
@@ -49,6 +50,9 @@ def main(argv=None):
     enrichment.add_argument("--skip-sheets", action="store_true")
     sheets_sync = sub.add_parser("sync-sheets", help="Read private controls and refresh reports without requesting catalog sources")
     sheets_sync.add_argument("--skip-sheets", action="store_true")
+    upcoming = sub.add_parser("sync-upcoming", help="Refresh the independent public upcoming-release calendar without contacting Metal-Archives")
+    upcoming.add_argument("--skip-sheets", action="store_true")
+    upcoming.add_argument("--seconds", type=int, help="Time budget for the independent calendar source")
     export = sub.add_parser("export")
     export.add_argument("--output")
     sub.add_parser("sheet-template")
@@ -85,7 +89,7 @@ def main(argv=None):
             manifest = export_catalog(store, args.output or settings["export_directory"])
             print(json.dumps({"status":"exported","records":store.summary()["total_records"]}))
             return 0
-        if args.command not in {"bootstrap-snapshot", "bootstrap-albums", "enrich-albums", "sync-sheets"}:
+        if args.command not in {"bootstrap-snapshot", "bootstrap-albums", "enrich-albums", "sync-sheets", "sync-upcoming"}:
             transport = Transport(cache_dir=settings.get("cache_directory"),
                 min_interval=settings.get("request_interval_seconds",8), user_agent=settings["user_agent"],
                 timeout=settings.get("request_timeout_seconds",25), max_retries=settings.get("max_retries",2))
@@ -113,6 +117,10 @@ def main(argv=None):
             result = AlbumSnapshotImporter(store).run(args.mode,args.limit,args.seconds)
         elif args.command == "enrich-albums":
             result = AlbumEnricher(store).run(args.mode,args.limit,args.seconds,include_discography=not args.bands_only)
+        elif args.command == "sync-upcoming":
+            if args.seconds is not None:
+                settings["upcoming_feed_seconds"] = args.seconds
+            result = run_upcoming_sync(store, settings)
         elif args.command == "sync-sheets":
             run_id = store.start_run("sheets_only")
             store.finish_run(run_id, status="success", api_status="not_checked", website_status="not_checked")
@@ -131,9 +139,15 @@ def main(argv=None):
             except Exception as exc:
                 store.update_run(result["run_id"],status="partial",sheets_status="failed",sheets_error=str(exc))
         export_catalog(store, settings["export_directory"])
-        print(json.dumps({"run_id":result["run_id"],"status":store.runs(1)[0]["status"],"processed":result["processed"],
+        report = {"run_id":result["run_id"],"status":store.runs(1)[0]["status"],"processed":result["processed"],
                           "remaining_known":result["records_remaining"],"estimated_coverage":result["estimated_coverage"],
-                          "estimated_confidence":result["estimated_confidence"]}))
+                          "estimated_confidence":result["estimated_confidence"]}
+        if args.command in {"sync", "sync-upcoming"}:
+            report["upcoming_feed"] = store.get_checkpoint("upcoming_feed", {})
+            report.update({key: value for key, value in result.items() if key.startswith("upcoming_feed_")})
+        print(json.dumps(report))
+        if args.command == "sync-upcoming" and result.get("status") != "success":
+            return 1
         return 1 if args.command == "sync-sheets" and store.runs(1)[0].get("sheets_status") != "connected" else 0
 
 

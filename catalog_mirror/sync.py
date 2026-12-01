@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .sources import SourceBlocked, SourceMissing, SourceUnavailable
+from .upcoming import run_upcoming_sync
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +86,28 @@ class SyncEngine:
                    "records_checked": 0, "records_verified_directly": 0,
                    "records_skipped": 0, "api_failures": 0, "website_failures": 0}
         errors, availability = [], {}
+        feed_processed = 0
+        # The independent calendar gets its own attempt before either MA probe.
+        # A blocked MA host must not disable a permitted, unrelated source.
+        if self.settings.get("upcoming_feed_enabled", False):
+            try:
+                feed_settings = {**self.settings, "upcoming_feed_seconds": min(float(self.settings.get("upcoming_feed_seconds", 120)), seconds)}
+                feed = run_upcoming_sync(self.store, feed_settings, run_id=run_id)
+                metrics.update({key: value for key, value in feed.items() if key.startswith("upcoming_feed_")})
+                # Upserts include source entries plus retained-listing lifecycle
+                # checks; keep that count when finish_run writes MA job totals.
+                metrics["records_checked"] = self.store.conn.execute(
+                    "SELECT records_checked FROM sync_runs WHERE run_id=?", (run_id,)).fetchone()[0]
+                feed_processed = int(feed.get("processed", 0))
+                feed_errors = feed.get("error_summary") or []
+                if isinstance(feed_errors, str):
+                    feed_errors = [feed_errors]
+                errors.extend("upcoming calendar: " + str(error) for error in feed_errors)
+                if feed.get("status") != "success" and not feed_errors:
+                    errors.append("upcoming calendar: source refresh incomplete")
+            except (SourceUnavailable, OSError, ValueError) as exc:
+                metrics.update(upcoming_feed_status="failed", upcoming_feed_failures=1)
+                errors.append("upcoming calendar: " + type(exc).__name__)
         for name, source in (("api", self.api), ("website", self.website)):
             result = {}
             try:
@@ -222,7 +245,7 @@ class SyncEngine:
             errors.append("interrupted: " + type(exc).__name__)
             if not isinstance(exc, KeyboardInterrupt):
                 log.exception("Sync stopped; durable queue retained")
-        metrics["records_discovered"] = metrics["records_discovered_api"] + metrics["records_discovered_website"]
+        metrics["records_discovered"] = metrics["records_discovered_api"] + metrics["records_discovered_website"] + metrics.get("upcoming_feed_inserted", 0)
         metrics["records_remaining"] = self.pending()
         metrics["estimated_coverage"] = None  # No validated global denominator exists.
         metrics["estimated_confidence"] = self.store.summary()["verification_ratio"]
@@ -235,7 +258,7 @@ class SyncEngine:
         metrics["error_summary"] = errors[:100]
         metrics["status"] = "partial" if errors or not all(availability.values()) or self.pending() else "success"
         self.store.finish_run(run_id, **metrics)
-        return {"run_id":run_id, "processed":processed, **metrics}
+        return {"run_id":run_id, "processed":processed + feed_processed, **metrics}
 
     def _accept(self, record, run_id, source, verified):
         if record.get("entity_type") == "song" and not self.settings.get("include_songs", True):

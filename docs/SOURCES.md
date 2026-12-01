@@ -1,5 +1,17 @@
 # Source adapters and access evidence
 
+## Upcoming calendar added December 1, 2026
+
+[Heavy Music HQ's release calendar](https://heavymusichq.com/heavy-metal-album-release-calendar/) is a free, public, maintained list of metal and related heavy-music announcements. The publisher [describes adding releases when it receives album information](https://heavymusichq.com/about-heavy-music-headquarters/getting-your-album-reviewed/); its calendar says dates are supplied by record companies and may change. It is not a complete Metal-Archives feed or a guarantee of release.
+
+The bounded deterministic probe received HTTP 200 for `https://heavymusichq.com/robots.txt`, with an empty generic Disallow rule and no crawl delay. The public WordPress endpoint `https://heavymusichq.com/wp-json/wp/v2/posts/24?_fields=id,modified_gmt,link,content.rendered` also returned HTTP 200 (30,306 bytes). It reported modification time `2026-12-01T13:30:42` UTC. The parser probe found 402 release-like entries across 22 dated sections spanning December 4, 2026 to May 21, 2027, before type filtering. These are source observations, not an imported count or completeness estimate.
+
+No explicit bulk-data reuse license was identified. The worker extracts attributed factual artist/title/date/label metadata only and does not publish the article HTML, editorial prose, artwork or tracks. It checks robots first, spaces requests at least eight seconds apart, limits response size and elapsed time, uses a fixed HTTPS host/endpoint, and refuses redirects or challenge responses. Authentication and billing are unnecessary.
+
+The provider has no per-release identifiers. `hmq:` IDs are deterministic hashes of normalized artist/title pairs, explicitly namespaced to this calendar. A changed date or label updates the existing identity; a corrected title may create a distinct entry. No fuzzy match or automatic Metal-Archives ID assignment is made. Source observation time and response hash remain separate from direct Metal-Archives verification. Dates that pass are unconfirmed past announcements, not proof of release. A missing announcement or failed fetch cannot delete existing records; the last successful calendar checkpoint and latest attempt are retained.
+
+The weekly Actions job runs this adapter independently before the Metal-Archives/API checks, so their access failures cannot prevent calendar refresh. The upcoming view excludes past dates at display time. Source data can become stale between weekly runs, and the app exposes calendar freshness rather than claiming real-time updates.
+
 The worker is ordinary deterministic Python. It does not use an LLM, browser
 automation, cookies, login, proxies, CAPTCHA solvers, or alternate identities.
 It fetches only allowlisted public catalog endpoints. It never requests forum,

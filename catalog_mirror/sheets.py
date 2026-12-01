@@ -28,7 +28,11 @@ HEADERS["Songs"] += ["band_id","release_id","track_number","duration"]
 HEADERS["Labels"] += ["status","parent_label","sub_label"]
 HEADERS["Artists"] += ["aliases","status"]
 HEADERS["Relationships"] = ["entity_id","source_entity_type","source_entity_id","target_entity_type","target_entity_id","relationship_type","role","start_date","end_date","source_url"]
-HEADERS["Upcoming"] += ["band_id","announced_date","expected_release_date","status"]
+HEADERS["Upcoming"] += ["band_id","band_name","release_type","announced_date","expected_release_date","status",
+                        "is_upcoming","lifecycle_status","source_system","source_checked_at"]
+HEADERS["Sync Runs"] += ["upcoming_feed_status","upcoming_feed_processed","upcoming_feed_inserted",
+                        "upcoming_feed_updated","upcoming_feed_expired","upcoming_feed_count",
+                        "upcoming_feed_failures","upcoming_feed_checked_at"]
 MANUAL_TABS = {"Genre Map", "Classification Overrides", "Settings"}
 TAB_ORDER = ["Dashboard", *ENTITY_TABS, "Changes", "Sync Runs", "Genre Map", "Classification Overrides", "Review Queue", "Settings"]
 
@@ -65,6 +69,12 @@ def report_tables(store, row_limit=1000):
         if snapshot:
             tables["Dashboard"] += [[checkpoint_name + "_" + field, scalar(snapshot.get(field))]
                 for field in ("provider","published_at","observation_date","complete","unverified")]
+    upcoming_feed = summary.get("upcoming_feed", {})
+    if upcoming_feed:
+        tables["Dashboard"] += [["upcoming_feed_" + field, scalar(upcoming_feed.get(field))]
+            for field in ("source_system","source_url","status","checked_at","last_success_at",
+                          "source_modified_at","source_record_count","upcoming_count","expired_count",
+                          "date_min","date_max","parse_warnings","error","non_ma_ids","ma_verification")]
     tables["Dashboard"] += [[key,scalar(value)] for key,value in summary.get("weekly",{}).items()]
     tables["Dashboard"] += [[key,scalar(summary.get("latest_run",{}).get(key))] for key in ("run_id","finished_at","api_status","website_status","status","sheets_status","sheets_error")]
     return tables

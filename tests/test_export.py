@@ -44,6 +44,33 @@ class ExportTests(unittest.TestCase):
         self.assertIsNone(summary["estimated_coverage"])
         self.assertIsNone(summary["estimated_confidence"])
 
+    def test_calendar_provenance_survives_later_run_and_exports_no_ma_identity(self):
+        checkpoint = {"source_system": "Heavy Music HQ", "status": "success", "upcoming_count": 1,
+                      "source_url": "https://heavymusichq.com/heavy-metal-album-release-calendar/",
+                      "last_success_at": "2030-01-01T00:00:00Z", "non_ma_ids": True, "ma_verification": False}
+        self.store.set_checkpoint("upcoming_feed", checkpoint)
+        self.store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic Album",
+                           "source_system": "Heavy Music HQ", "source_url": checkpoint["source_url"],
+                           "band_name": "Synthetic Band", "expected_release_date": "2030-01-02",
+                           "source_checked_at": checkpoint["last_success_at"], "is_upcoming": True},
+                          self.run, source="heavy_music_hq", review_pending=False)
+        self.store.finish_run(self.run)
+        later = self.store.start_run("sheets_only")
+        self.store.finish_run(later)
+        target = self.root / "public"
+        manifest = export_catalog(self.store, target)
+        summary = json.loads((target / "summary.json").read_text())
+        self.assertEqual(manifest["upcoming_feed"], checkpoint)
+        self.assertEqual(summary["upcoming_feed"], checkpoint)
+        self.assertEqual([part["entity_type"] for part in manifest["partitions"]], ["upcoming"])
+        row = json_records(target / manifest["partitions"][0]["path"])[0]
+        self.assertIsNone(row["ma_url"])
+        self.assertNotIn("ma_release_id", row)
+        self.assertNotIn("release_id", row)
+        self.assertEqual(row["verification_status"], "pending")
+        self.assertIsNone(row["last_checked"])
+        self.assertEqual(row["source_checked_at"], checkpoint["last_success_at"])
+
     def test_partitioned_export_roundtrip(self):
         for index in range(7):
             self.store.upsert({"entity_type": "band", "entity_id": str(index), "name": f"Synthetic {index}", "genres_raw": "Doom/Black/Doom"}, self.run, verified=True)

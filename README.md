@@ -6,6 +6,14 @@ A deterministic Python worker, SQLite catalog, partitioned JSON/CSV exports, Goo
 
 To retry publication after a hosting failure, run **Publish saved catalog**. It restores the existing checksummed snapshot and rebuilds the site without importing or querying catalog sources. Publication waits for the uploaded Pages artifact to become visible before deployment.
 
+## Upcoming albums
+
+Open [Upcoming albums](https://plasticfactorywastaken.github.io/metal-archives-catalog/#upcoming) to see the public Heavy Music HQ calendar, ordered by expected release date. It covers metal and related heavy music; inclusion is an announcement, not confirmation that an album has shipped. Dates may change, and coverage is not exhaustive. Past dates leave this view automatically. Album-level releases can include EPs and reissues; individual songs are not imported.
+
+The existing Monday 09:17 UTC workflow refreshes this calendar independently before checking the Metal-Archives sources. It requires no account, API key, paid service or running computer. **Refresh upcoming albums** can also be run manually; changes to its adapter or workflow trigger a cloud refresh and publication. Each run restores the newest saved catalog first. A failed fetch or parser check preserves the last good calendar and reports its age/status.
+
+Calendar entries retain Heavy Music HQ attribution and explicit `hmq:` IDs. These are separate upcoming entities, never invented Metal-Archives release IDs. Band, album title, announced date and label are factual calendar metadata; article text, pictures and tracks are excluded. A title correction can create a new calendar identity because this provider does not supply per-release IDs. See [source notes](docs/SOURCES.md) for access, provenance and lifecycle details.
+
 ## First usable catalog
 
 After creating the public repository and enabling Pages with GitHub Actions, run **Load historical catalog** with mode `test`, limit `25`, and `allow_initial_import=true` only for the first run. This downloads two pinned public CSV files from Kaggle in the cloud and publishes a small searchable sample. It makes no requests to Metal-Archives or the unavailable API. Google Sheets credentials can be added later; missing credentials are reported and do not prevent publication.

@@ -203,6 +203,9 @@ def export_catalog(store: Store, output_dir: str | Path, partition_size: int = 1
         manifest["album_snapshot"] = {field: albums.get(field) for field in fields}
         manifest["album_snapshot"]["publication_is_observation_date"] = False
         manifest["album_snapshot"]["complete_means"] = "Album source files processed; not complete or current Metal-Archives coverage."
+    upcoming_feed = store.get_checkpoint("upcoming_feed")
+    if isinstance(upcoming_feed, dict):
+        manifest["upcoming_feed"] = upcoming_feed
     try:
         # A bounded lookup cache avoids reloading the same parents for nearby
         # tracks without retaining the complete catalog during export.

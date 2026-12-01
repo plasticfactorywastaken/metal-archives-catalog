@@ -61,8 +61,81 @@ export function albumSnapshotNotice(metadata) {
   };
 }
 
-export function isUpcoming(record) {
-  return record.is_upcoming === true || record.is_upcoming === 1 || record.is_upcoming === '1' || record.is_upcoming === 'true';
+export function todayISO(now = new Date()) {
+  // Calendar dates are compared in the viewer's local timezone, without shifting
+  // a date-only announcement across midnight through UTC conversion.
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function validDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
+  const parsed = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value ? value : '';
+}
+
+export function upcomingDate(record) {
+  return validDay(record.expected_release_date) || validDay(record.release_date);
+}
+
+export function isUpcoming(record, asOf = todayISO()) {
+  if (!['release', 'upcoming'].includes(record.entity_type)) return false;
+  const flagged = [true, 1, '1', 'true'].includes(record.is_upcoming);
+  if (!flagged) return false;
+  const expired = ['released', 'expired', 'cancelled', 'canceled', 'removed', 'missing', 'date_passed_unconfirmed', 'withdrawn_from_calendar'];
+  if (['lifecycle_status', 'listing_status', 'release_status', 'upcoming_status', 'active_status'].some(key => expired.includes(normalized(record[key])))) return false;
+  const scheduled = upcomingDate(record);
+  return Boolean(scheduled && scheduled >= (validDay(asOf) || todayISO()));
+}
+
+export function upcomingKey(record) {
+  return [upcomingDate(record) || '9999-12-31', scalar(record.entity_type), scalar(record.entity_id)];
+}
+
+export function compareUpcomingKeys(left, right) {
+  for (let index = 0; index < 3; index++) {
+    if (left[index] < right[index]) return -1;
+    if (left[index] > right[index]) return 1;
+  }
+  return 0;
+}
+
+export function safeSourceURL(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return '';
+    const archive = ['www.metal-archives.com', 'metal-archives.com'].includes(url.hostname) && !url.pathname.startsWith('/board');
+    const calendar = ['heavymusichq.com', 'www.heavymusichq.com'].includes(url.hostname) && url.pathname === '/heavy-metal-album-release-calendar/';
+    return archive || calendar ? url.href : '';
+  } catch { return ''; }
+}
+
+export function recordProvenance(record) {
+  const external = record.entity_type === 'upcoming' && scalar(record.entity_id).startsWith('hmq:');
+  return {
+    external,
+    idLabel: external ? 'Heavy Music HQ source ID (not a Metal-Archives ID)' : record.entity_type === 'release' ? 'Release ID' : 'ID',
+    sourceName: external ? 'Heavy Music HQ calendar' : scalar(record.source_system),
+    sourceURL: safeSourceURL(record.source_url || record.ma_url),
+  };
+}
+
+export function runStatusNotice(latest = {}) {
+  if (!['partial', 'failed', 'blocked'].includes(latest.status)) return '';
+  let errors = latest.error_summary;
+  if (typeof errors === 'string') {
+    try { errors = JSON.parse(errors); } catch { /* legacy plain text */ }
+  }
+  const messages = (Array.isArray(errors) ? errors : [errors]).map(error => {
+    if (typeof error === 'string') return error.trim();
+    if (error && typeof error === 'object') return [error.message, error.error, error.reason].find(value => typeof value === 'string') || '';
+    return '';
+  }).filter(Boolean).slice(0, 3);
+  const sourcesUnchecked = ['api_status', 'website_status'].every(key => !latest[key] || ['not_checked', 'skipped', 'disabled'].includes(latest[key]));
+  if (latest.upcoming_feed_status === 'success' && latest.sheets_status === 'failed' && sourcesUnchecked && !messages.length) {
+    return 'Upcoming calendar refreshed; Google Sheets reporting not connected. Catalog data is available here.';
+  }
+  const feed = latest.upcoming_feed_status ? ` Upcoming calendar: ${scalar(latest.upcoming_feed_status)}.` : '';
+  return `Latest synchronization is ${latest.status}.${feed} Previously imported data is retained. ${messages.join('; ') || 'See source status and review items for details.'}`;
 }
 
 export function needsClassification(record) {
@@ -108,11 +181,11 @@ export function matches(record, filters = {}) {
   if (!includes(classificationValue(record, 'ecommerce_primary_class'), filters.ecommerce_primary_class)) return false;
   if (!includes(record.band_status || record.facet_band_status || record.status, filters.status)) return false;
   for (const [prefix, key] of [['formed', 'formed_in'], ['release', 'release_year']]) {
-    const year = Number.parseInt(record[key] || record[`facet_${key}`] || (prefix === 'release' ? scalar(record.release_date).slice(0, 4) : ''), 10);
+    const year = Number.parseInt(record[key] || record[`facet_${key}`] || (prefix === 'release' ? scalar(record.release_date || record.expected_release_date).slice(0, 4) : ''), 10);
     if (filters[`${prefix}_from`] && (!Number.isFinite(year) || year < Number(filters[`${prefix}_from`]))) return false;
     if (filters[`${prefix}_to`] && (!Number.isFinite(year) || year > Number(filters[`${prefix}_to`]))) return false;
   }
-  if (filters.upcoming && (isUpcoming(record) !== (filters.upcoming === 'yes'))) return false;
+  if (filters.upcoming && (isUpcoming(record, filters.as_of_date) !== (filters.upcoming === 'yes'))) return false;
   if (filters.needs_classification && !needsClassification(record)) return false;
   if (filters.changed_since) {
     const changed = Date.parse(record.facet_last_changed_at || record.last_changed_at || record.changed_at || '');
@@ -131,6 +204,7 @@ export function matches(record, filters = {}) {
 export const CSV_FIELDS = ['entity_type', 'entity_id', 'name', 'band_id', 'band_name', 'release_title', 'release_year', 'release_type', 'primary_genre',
   'genres_raw', 'genres_json', 'secondary_genres', 'facet_primary_genre', 'facet_genres_json', 'genre_origin', 'genre_source_url',
   'ecommerce_primary_class', 'facet_ecommerce_primary_class', 'country', 'location', 'label_name', 'release_date',
+  'expected_release_date', 'lifecycle_status', 'source_system', 'source_checked_at',
   'last_checked', 'verification_status', 'classification_status', 'source_url'];
 
 export function csvCell(value) {

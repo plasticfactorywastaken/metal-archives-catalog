@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from catalog_mirror.sources import SourceBlocked, SourceMissing, SourceUnavailable
 from catalog_mirror.store import Store
@@ -88,6 +89,50 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.store.get("band", "1")["country"], "Keep")
         self.assertEqual(self.store.get("band", "1")["active_status"], "active")
         self.assertEqual(e.pending(), 1)
+
+    def test_independent_calendar_runs_before_blocked_ma_probes(self):
+        order = []
+        def refresh(store, settings, run_id=None):
+            order.append("calendar")
+            store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic upcoming",
+                          "source_system": "Heavy Music HQ", "is_upcoming": True}, run_id,
+                         source="heavy_music_hq", review_pending=False)
+            store.upsert({"entity_type": "upcoming", "entity_id": "hmq:old", "name": "Synthetic retained listing",
+                          "source_system": "Heavy Music HQ", "is_upcoming": False,
+                          "lifecycle_status": "withdrawn_from_calendar"}, run_id,
+                         source="heavy_music_hq", review_pending=False)
+            return {"status": "success", "processed": 1, "error_summary": [],
+                    "upcoming_feed_status": "success", "upcoming_feed_inserted": 1}
+        class Blocked(FakeSource):
+            def probe(self):
+                order.append("ma_probe")
+                return {"status": "blocked"}
+        engine = self.engine(api=Blocked(), website=Blocked(), upcoming_feed_enabled=True)
+        with patch("catalog_mirror.sync.run_upcoming_sync", side_effect=refresh):
+            result = engine.run("batch", limit=1)
+        self.assertEqual(order, ["calendar", "ma_probe", "ma_probe"])
+        self.assertEqual(result["upcoming_feed_status"], "success")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["records_discovered"], 1)
+        self.assertEqual(result["records_checked"], 2)
+        self.assertEqual(self.store.summary()["weekly"]["records_checked"], 2)
+        self.assertEqual(len(self.store.runs()), 1)
+        self.assertEqual(self.store.summary()["weekly"]["new_upcoming_releases"], 1)
+        self.assertEqual(engine.pending(), 0)
+        self.assertIsNone(self.store.get("release", "hmq:fixture"))
+
+    def test_calendar_failure_retains_rows_and_allows_ma_work(self):
+        prior = self.store.start_run("fixture")
+        self.store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic upcoming"},
+                          prior, source="heavy_music_hq", review_pending=False)
+        original = self.store.get("upcoming", "hmq:fixture")
+        engine = self.engine(upcoming_feed_enabled=True, seed_records=[band(1)])
+        with patch("catalog_mirror.sync.run_upcoming_sync", side_effect=SourceUnavailable("Synthetic outage")):
+            result = engine.run("test", limit=1)
+        self.assertEqual(result["upcoming_feed_failures"], 1)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(self.store.get("upcoming", "hmq:fixture"), original)
+        self.assertEqual(self.store.get("band", "1")["verification_status"], "verified")
     def test_resume_after_interruption_keeps_queue_and_checkpoint(self):
         source = FakeSource(pages=[[{**band(1), "_discovery_only": True}]], interrupt=KeyboardInterrupt())
         e = self.engine(website=source)

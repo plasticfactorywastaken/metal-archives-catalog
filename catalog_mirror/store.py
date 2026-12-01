@@ -14,6 +14,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .genres import PROTECTED_FIELDS, apply_overrides, classify, genre_fields
 
@@ -27,6 +28,7 @@ METADATA = frozenset({
     "classification_confidence", "taxonomy_version", "override_fields", "observed_at",
 })
 DERIVED_GENRES = frozenset({"primary_genre", "secondary_genres", "genre_count", *(f"genre_{n}" for n in range(2, 9))})
+OBSERVATION_FIELDS = frozenset({"source_checked_at"})
 COUNTERS = frozenset({
     "records_discovered", "records_checked", "records_inserted", "records_updated", "records_unchanged",
     "records_removed", "records_reappeared", "conflicts", "review_items",
@@ -43,7 +45,7 @@ def canonical_json(value) -> str:
 
 def content_hash(record: dict) -> str:
     """Hash source content only, with ordered arrays intentionally left intact."""
-    stable = {key: value for key, value in record.items() if key not in METADATA and key not in DERIVED_GENRES}
+    stable = {key: value for key, value in record.items() if key not in METADATA and key not in DERIVED_GENRES and key not in OBSERVATION_FIELDS}
     return hashlib.sha256(canonical_json(stable).encode("utf-8")).hexdigest()
 
 
@@ -146,7 +148,7 @@ class Store:
                 self._increment(run_id, "conflicts")
         return bool(cursor.rowcount)
 
-    def upsert(self, record: dict, run_id: str, source: str = "website", verified: bool = False) -> str:
+    def upsert(self, record: dict, run_id: str, source: str = "website", verified: bool = False, review_pending: bool = True) -> str:
         entity_type = record.get("entity_type")
         entity_id = str(record.get("entity_id", ""))
         if entity_type not in ENTITY_TYPES or not entity_id:
@@ -204,7 +206,7 @@ class Store:
                 "INSERT INTO entities(entity_type,entity_id,name,source_url,source_system,data_json,first_seen,last_seen,last_checked,source_updated_at,content_hash,active_status,verification_status,raw_source_ref,missing_count,last_missing_run,last_changed_at,last_changed_run) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(entity_type,entity_id) DO UPDATE SET name=excluded.name,source_url=excluded.source_url,source_system=excluded.source_system,data_json=excluded.data_json,last_seen=excluded.last_seen,last_checked=excluded.last_checked,source_updated_at=excluded.source_updated_at,content_hash=excluded.content_hash,active_status=excluded.active_status,verification_status=excluded.verification_status,raw_source_ref=excluded.raw_source_ref,missing_count=excluded.missing_count,last_missing_run=excluded.last_missing_run,last_changed_at=excluded.last_changed_at,last_changed_run=excluded.last_changed_run",
-                (entity_type, entity_id, name, source_url, record.get("source_system", "Metal-Archives"), canonical_json(data),
+                (entity_type, entity_id, name, source_url, record.get("source_system") or (existing["source_system"] if existing else "Metal-Archives"), canonical_json(data),
                  existing["first_seen"] if existing else timestamp, timestamp, checked,
                  record.get("source_updated_at") or (existing["source_updated_at"] if existing else None), digest, active_status,
                  verification, record.get("raw_source_ref") or (existing["raw_source_ref"] if existing else None), missing_count, last_missing_run, changed_at, changed_run),
@@ -218,6 +220,10 @@ class Store:
                     if old_data.get(field) == data.get(field):
                         continue
                     kind = self._field_change_kind(field, old_data.get(field), data.get(field))
+                    if entity_type == "upcoming" and entity_id.startswith("hmq:") and kind == "upcoming_released":
+                        kind = "upcoming_withdrawn" if data.get("lifecycle_status") == "withdrawn_from_calendar" else "upcoming_date_passed"
+                    if field in OBSERVATION_FIELDS:
+                        continue
                     self._change(run_id, entity_type, entity_id, name, kind, field, old_data.get(field), data.get(field), source_url, timestamp)
             if reappeared:
                 self._increment(run_id, "records_reappeared")
@@ -225,7 +231,7 @@ class Store:
             for field, details in conflicts:
                 if self._review_no_commit(entity_type, entity_id, "source_conflict", run_id, details, field, source_url, timestamp):
                     self._change(run_id, entity_type, entity_id, name, "source_conflict", field, {key: value for key, value in details.items() if key != source}, incoming[field], source_url, timestamp)
-            if not verified and existing is None:
+            if not verified and existing is None and review_pending:
                 self._review_no_commit(entity_type, entity_id, "verification_pending", run_id,
                                        {"source": source}, "", source_url, timestamp)
             if verified:
@@ -355,7 +361,12 @@ class Store:
                 target = self.conn.execute("SELECT name FROM entities WHERE entity_type=? AND entity_id=?", (kind, str(result[id_field]))).fetchone()
                 if target:
                     result[name_field] = target[0]
-        result["ma_url"] = result["source_url"]
+        try:
+            source = urlsplit(result["source_url"])
+            is_ma = source.scheme in {"http", "https"} and source.hostname in {"www.metal-archives.com", "metal-archives.com"}
+        except ValueError:
+            is_ma = False
+        result["ma_url"] = result["source_url"] if is_ma else None
         return apply_overrides(result, self.overrides(row["entity_type"], row["entity_id"]))
 
     def get(self, entity_type: str, entity_id: str) -> dict | None:
@@ -432,6 +443,9 @@ class Store:
                 "label_changes": changes.get("label_changed", 0),
                 "new_upcoming_releases": 0,
                 "upcoming_now_released": changes.get("upcoming_released", 0),
+                "upcoming_dates_passed_unconfirmed": changes.get("upcoming_date_passed", 0),
+                "upcoming_withdrawn_unconfirmed": changes.get("upcoming_withdrawn", 0),
+                "upcoming_feed_failures": run.get("upcoming_feed_failures", 0),
                 "api_failures": run.get("api_failures", 0),
                 "website_failures": run.get("website_failures", 0),
                 "conflicts": run.get("conflicts", 0),
@@ -443,8 +457,11 @@ class Store:
                 "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='upcoming_released'", (run["run_id"],)
             ).fetchone()[0]
             summary["weekly"]["new_upcoming_releases"] = self.conn.execute(
-                "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='new' AND (entity_type='upcoming' OR (entity_type='release' AND json_extract(new_value,'$.is_upcoming')=1))", (run["run_id"],)
+                "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='new' AND ((entity_type='upcoming' AND COALESCE(json_extract(new_value,'$.is_upcoming'),1)=1) OR (entity_type='release' AND json_extract(new_value,'$.is_upcoming')=1))", (run["run_id"],)
             ).fetchone()[0]
+        upcoming_feed = self.get_checkpoint("upcoming_feed")
+        if isinstance(upcoming_feed, dict):
+            summary["upcoming_feed"] = upcoming_feed
         return summary
 
     def backup(self, target: str | Path):

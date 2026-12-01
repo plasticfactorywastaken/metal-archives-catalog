@@ -167,8 +167,18 @@ CREATE VIEW IF NOT EXISTS relationships AS SELECT
   json_extract(data_json,'$.end_date') AS end_date,source_url,
   first_seen,last_seen,last_checked,source_updated_at,content_hash,active_status,verification_status,
   raw_source_ref,source_system,entity_type FROM entities WHERE entity_type='relationship';
-CREATE VIEW IF NOT EXISTS upcoming_releases AS SELECT
-  entity_id AS ma_release_id,json_extract(data_json,'$.band_id') AS band_id,name AS title,
+DROP VIEW IF EXISTS upcoming_releases;
+CREATE VIEW upcoming_releases AS SELECT
+  entity_id AS upcoming_id,
+  CASE WHEN entity_id!='' AND entity_id NOT GLOB '*[^0-9]*'
+    AND (source_url LIKE 'https://www.metal-archives.com/%' OR source_url LIKE 'https://metal-archives.com/%'
+      OR source_url LIKE 'http://www.metal-archives.com/%' OR source_url LIKE 'http://metal-archives.com/%')
+    THEN entity_id ELSE NULL END AS ma_release_id,
+  json_extract(data_json,'$.band_id') AS band_id,name AS title,
+  json_extract(data_json,'$.band_name') AS band_name,
+  json_extract(data_json,'$.release_type') AS release_type,
+  json_extract(data_json,'$.lifecycle_status') AS lifecycle_status,
+  json_extract(data_json,'$.source_checked_at') AS source_checked_at,
   json_extract(data_json,'$.announced_date') AS announced_date,
   json_extract(data_json,'$.expected_release_date') AS expected_release_date,
   json_extract(data_json,'$.label_name') AS label,json_extract(data_json,'$.status') AS status,

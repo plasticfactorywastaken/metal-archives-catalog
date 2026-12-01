@@ -11,6 +11,36 @@ from catalog_mirror.store import Store
 
 
 class CLITests(unittest.TestCase):
+    def test_upcoming_only_exports_without_ma_requests_and_reports_failure(self):
+        for status, expected_exit in (("success", 0), ("partial", 1)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                config = root / "settings.json"
+                config.write_text(json.dumps({"database": str(root / "catalog.sqlite"),
+                                              "export_directory": str(root / "data"), "sheet_id": ""}))
+                def refresh(store, settings):
+                    run_id = store.start_run("upcoming_feed")
+                    metrics = {"status": status, "records_remaining": None, "estimated_coverage": None,
+                               "estimated_confidence": None, "error_summary": []}
+                    store.set_checkpoint("upcoming_feed", {"status": status, "upcoming_count": 0,
+                                                           "last_success_at": "2030-01-01T00:00:00Z"})
+                    store.finish_run(run_id, **metrics)
+                    return {"run_id": run_id, "processed": 0, **metrics}
+                output = io.StringIO()
+                with patch("catalog_mirror.cli.run_upcoming_sync", side_effect=refresh), \
+                     patch("catalog_mirror.cli.Transport") as transport, \
+                     patch("catalog_mirror.cli.ApiSource") as api, \
+                     patch("catalog_mirror.cli.WebsiteSource") as website, \
+                     patch.dict("os.environ", {"GOOGLE_SHEET_ID": ""}), contextlib.redirect_stdout(output):
+                    self.assertEqual(main(["--config", str(config), "sync-upcoming"]), expected_exit)
+                transport.assert_not_called()
+                api.assert_not_called()
+                website.assert_not_called()
+                report = json.loads(output.getvalue())
+                manifest = json.loads((root / "data" / "manifest.json").read_text())
+                self.assertEqual(report["upcoming_feed"]["status"], status)
+                self.assertEqual(manifest["upcoming_feed"], report["upcoming_feed"])
+
     def test_sheets_only_failure_is_observable_and_never_requests_sources(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder); config=root/'settings.json'

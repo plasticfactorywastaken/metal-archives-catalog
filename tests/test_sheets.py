@@ -65,6 +65,32 @@ class SheetsTests(unittest.TestCase):
         self.assertTrue(any(cell.get("userEnteredValue", {}).get("stringValue", "").startswith("=IMPORTDATA") for cell in cells))
         self.assertFalse(any("formulaValue" in cell.get("userEnteredValue", {}) for cell in cells))
 
+    def test_calendar_reports_include_source_identity_and_checked_time(self):
+        record = {"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic Album",
+                  "band_name": "Synthetic Band", "release_type": "EP", "expected_release_date": "2030-02-02",
+                  "source_system": "Heavy Music HQ", "source_checked_at": "2030-01-01T00:00:00Z",
+                  "source_url": "https://heavymusichq.com/heavy-metal-album-release-calendar/",
+                  "lifecycle_status": "upcoming", "is_upcoming": True}
+        self.store.upsert(record, self.run, source="heavy_music_hq", review_pending=False)
+        self.store.set_checkpoint("upcoming_feed", {"source_system": "Heavy Music HQ", "status": "success",
+                                  "upcoming_count": 1, "last_success_at": record["source_checked_at"],
+                                  "non_ma_ids": True, "ma_verification": False})
+        self.store.finish_run(self.run, upcoming_feed_status="success", upcoming_feed_count=1)
+        tables = report_tables(self.store)
+        upcoming = dict(zip(tables["Upcoming"][0], tables["Upcoming"][1]))
+        self.assertEqual(upcoming["entity_id"], "hmq:fixture")
+        self.assertNotIn("ma_release_id", upcoming)
+        for field in ("band_name", "release_type", "expected_release_date", "source_system", "source_checked_at", "lifecycle_status"):
+            self.assertEqual(upcoming[field], record[field])
+        self.assertEqual(upcoming["verification_status"], "pending")
+        self.assertEqual(upcoming["last_checked"], "")
+        dashboard = dict(tables["Dashboard"][1:])
+        self.assertEqual(dashboard["upcoming_feed_upcoming_count"], 1)
+        self.assertEqual(dashboard["upcoming_feed_ma_verification"], False)
+        run = dict(zip(tables["Sync Runs"][0], tables["Sync Runs"][1]))
+        self.assertEqual(run["upcoming_feed_status"], "success")
+        self.assertEqual(run["upcoming_feed_count"], 1)
+
     def test_publication_never_writes_manual_tabs(self):
         self.client.publish(report_tables(self.store, 5), row_limit=5)
         modified_ids = set()

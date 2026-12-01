@@ -1,4 +1,4 @@
-import {scalar, genres, primaryGenre, classificationValue, needsClassification, safeDataURL, historicalSnapshotNotice, albumSnapshotNotice} from './query.mjs';
+import {scalar, genres, primaryGenre, classificationValue, needsClassification, safeDataURL, historicalSnapshotNotice, albumSnapshotNotice, todayISO, upcomingDate, safeSourceURL, recordProvenance, runStatusNotice} from './query.mjs';
 
 const $ = id => document.getElementById(id);
 const baseURL = new URL('./data/', document.baseURI).href;
@@ -16,6 +16,7 @@ const estimate = value => {
 
 let manifest, summary = {}, runs = [], page = 1, total = 0, busy = false, requestId = 0, debounce;
 let worker;
+let pageCursors = [null], viewedDate = todayISO();
 
 function textElement(tag, value, className) {
   const element = document.createElement(tag);
@@ -26,13 +27,12 @@ function textElement(tag, value, className) {
 
 function sourceLink(url, title, className) {
   const element = textElement('a', title, className);
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' || !['www.metal-archives.com', 'metal-archives.com'].includes(parsed.hostname) || parsed.pathname.startsWith('/board')) throw new Error('Unsupported source link');
-    element.href = parsed.href;
+  const safeURL = safeSourceURL(url);
+  if (safeURL) {
+    element.href = safeURL;
     element.target = '_blank';
     element.rel = 'noopener noreferrer';
-  } catch { element.removeAttribute('href'); }
+  }
   return element;
 }
 
@@ -52,7 +52,32 @@ function readFilters() {
   const filters = Object.fromEntries(new FormData($('filters')).entries());
   filters.needs_classification = $('filters').elements.needs_classification.checked;
   filters.query = $('search').value.trim();
+  filters.as_of_date = todayISO();
+  if (filters.entity_type === 'upcoming') filters.upcoming = 'yes';
   return filters;
+}
+
+function renderUpcomingContext(filters) {
+  const upcoming = filters.entity_type === 'upcoming';
+  $('upcoming-context').hidden = !upcoming;
+  $('filters').elements.upcoming.disabled = upcoming;
+  $('view-upcoming').setAttribute('aria-current', upcoming ? 'page' : 'false');
+  $('view-catalog').setAttribute('aria-current', upcoming ? 'false' : 'page');
+  if (!upcoming) return;
+  $('filters').elements.upcoming.value = 'yes';
+  $('upcoming-date-label').textContent = `Soonest first · from ${filters.as_of_date} onward (your local date)`;
+  const feed = manifest?.upcoming_feed || summary.upcoming_feed;
+  $('upcoming-feed-status').textContent = feed
+    ? `Calendar fetch: ${scalar(feed.status) || 'unknown'} · Last successful fetch: ${feed.last_success_at ? date(feed.last_success_at) : 'Not recorded'}${feed.source_modified_at ? ` · Source updated: ${date(feed.source_modified_at)}` : ''}`
+    : 'Calendar source has not published a fetch report yet.';
+}
+
+function applyView() {
+  const upcoming = location.hash === '#upcoming';
+  $('filters').elements.entity_type.value = upcoming ? 'upcoming' : '';
+  $('filters').elements.upcoming.value = upcoming ? 'yes' : '';
+  startSearch();
+  if (manifest) $('results').scrollIntoView({block:'start', behavior:'auto'});
 }
 
 function updatePagination() {
@@ -76,9 +101,11 @@ function renderRows(records) {
   for (const record of records) {
     const row = document.createElement('tr');
     const name = document.createElement('td');
-    name.append(sourceLink(record.source_url || record.ma_url, record.name || record.title || 'Untitled record', 'record-title'));
+    const provenance = recordProvenance(record);
+    if (record.entity_type === 'upcoming' && upcomingDate(record)) name.append(textElement('span', `Expected ${upcomingDate(record)}`, 'release-date'));
+    name.append(sourceLink(provenance.sourceURL, record.name || record.title || 'Untitled record', 'record-title'));
     name.append(textElement('span', record.entity_type === 'release' ? 'album / release' : record.entity_type, 'entity-tag'));
-    name.append(textElement('span', `${record.entity_type === 'release' ? 'Release ID' : 'ID'} ${record.entity_id}`, 'record-meta'));
+    name.append(textElement('span', `${provenance.idLabel}: ${record.entity_id}`, 'record-meta'));
     const bandName = record.band_name || record.facet_band_name || record.band;
     const releaseTitle = record.release_title || record.facet_release_title;
     if (bandName && record.entity_type !== 'band') name.append(textElement('span', bandName, 'record-meta'));
@@ -101,8 +128,15 @@ function renderRows(records) {
     else if (record.release_year) details.append(textElement('span', `Year ${record.release_year}`, 'secondary-text'));
     if (record.release_type) details.append(textElement('span', record.release_type, 'secondary-text'));
     const verification = document.createElement('td');
-    verification.append(textElement('span', scalar(record.verification_status).replaceAll('_', ' ') || 'Unverified', 'verification'));
-    verification.append(textElement('span', date(record.last_checked), 'secondary-text'));
+    if (provenance.external) {
+      verification.append(sourceLink(provenance.sourceURL, provenance.sourceName, 'verification'));
+      verification.append(textElement('span', 'Pending Metal-Archives verification', 'secondary-text'));
+      verification.append(textElement('span', `Calendar checked: ${record.source_checked_at ? date(record.source_checked_at) : 'Not recorded'}`, 'secondary-text'));
+      if (record.source_updated_at || record.source_modified_at) verification.append(textElement('span', `Source updated: ${date(record.source_updated_at || record.source_modified_at)}`, 'secondary-text'));
+    } else {
+      verification.append(textElement('span', scalar(record.verification_status).replaceAll('_', ' ') || 'Unverified', 'verification'));
+      verification.append(textElement('span', date(record.last_checked), 'secondary-text'));
+    }
     if (record.active_status && record.active_status !== 'active') verification.append(textElement('span', record.active_status, 'secondary-text needs-review'));
     row.append(name, genre, classification, details, verification);
     fragment.append(row);
@@ -115,15 +149,19 @@ function renderRows(records) {
 function startSearch({resetPage = true, action = 'search'} = {}) {
   clearTimeout(debounce);
   if (!manifest || !worker) return;
-  if (resetPage) page = 1;
+  if (resetPage) { page = 1; pageCursors = [null]; }
   const filters = readFilters();
+  viewedDate = filters.as_of_date;
+  renderUpcomingContext(filters);
   const label = $('filters').elements.entity_type.selectedOptions[0].textContent;
   $('results-title').textContent = filters.entity_type ? label : 'All records';
   if (action === 'search') {
     total = 0;
     $('result-count').textContent = 'Scanning…';
     $('result-rows').replaceChildren();
-    empty('Searching the catalog…', 'Matches appear as each partition is read. The count remains partial until the scan finishes.');
+    empty('Searching the catalog…', filters.entity_type === 'upcoming'
+      ? 'Finding the earliest future announcements. Dates and order remain provisional until the scan finishes.'
+      : 'Matches appear as each partition is read. The count remains partial until the scan finishes.');
   }
   setBusy(true);
   $('scan-label').textContent = action === 'export' ? 'Preparing CSV export…' : 'Scanning catalog partitions…';
@@ -133,7 +171,7 @@ function startSearch({resetPage = true, action = 'search'} = {}) {
   // Recreate the worker to cancel an in-flight network request promptly.
   worker.terminate();
   worker = createWorker();
-  worker.postMessage({requestId:id, action, manifest, filters, baseURL, page, pageSize:Number($('page-size').value), excludedEntityTypes:['song']});
+  worker.postMessage({requestId:id, action, manifest, filters, baseURL, page, pageSize:Number($('page-size').value), excludedEntityTypes:['song'], afterKey:pageCursors[page - 1] || null});
 }
 
 function createWorker() {
@@ -156,6 +194,7 @@ function createWorker() {
       updatePagination();
     } else if (data.kind === 'result') {
       total = data.total;
+      pageCursors[page] = data.nextKey;
       setBusy(false);
       renderRows(data.rows);
       $('result-count').textContent = `${number(total)} ${total === 1 ? 'match' : 'matches'}${data.failures ? ' in available partitions' : ''}`;
@@ -163,6 +202,7 @@ function createWorker() {
       if (!data.rows.length) {
         if (!manifest.total_records) empty('The catalog is waiting.', 'The application is ready. A successful initial import is needed before real catalog records can appear.');
         else if (data.failures) empty('Some data is unavailable.', 'This search could not read all data partitions. Try again after the next successful publication.');
+        else if ($('filters').elements.entity_type.value === 'upcoming') empty('No future announcements match.', 'Try a broader band or title. Past dates, expired announcements, and records without a confirmed calendar date are excluded; an elapsed date does not confirm a release.');
         else empty('No matching records.', 'Try removing a filter or searching a broader name or genre. Missing metadata is not treated as a match.');
       }
       if (data.failures) showNotice(`${data.failures} data partition(s) could not be read. These results are partial; no records have been deleted.`);
@@ -231,7 +271,8 @@ function renderSummary() {
     $('checkpoint').textContent = `Checkpoint: ${typeof checkpoint === 'object' ? JSON.stringify(checkpoint) : checkpoint}`;
     $('checkpoint').hidden = false;
   }
-  if (latest.status && ['partial','failed','blocked'].includes(latest.status)) showNotice(`Latest synchronization is ${latest.status}. Previously imported data is retained. ${latest.error_summary || 'See source status and review items for details.'}`);
+  const statusNotice = runStatusNotice(latest);
+  if (statusNotice) showNotice(statusNotice);
   if (!totalRecords) showNotice('No live catalog has been imported. Coverage and confidence remain unknown until source discovery and verification succeed.');
   for (const run of runs) {
     if (!run.started_at || !run.run_id) continue;
@@ -285,13 +326,32 @@ function renderChanges(changes) {
 
 $('filters').addEventListener('submit', event => { event.preventDefault(); startSearch(); });
 $('filters').addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(() => startSearch(), 500); });
+$('filters').elements.entity_type.addEventListener('change', () => {
+  const upcoming = $('filters').elements.entity_type.value === 'upcoming';
+  if (upcoming || location.hash === '#upcoming') $('filters').elements.upcoming.value = upcoming ? 'yes' : '';
+  history.replaceState(null, '', upcoming ? '#upcoming' : '#catalog');
+  startSearch();
+});
 $('search').addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(() => startSearch(), 400); });
-$('reset').addEventListener('click', () => { $('filters').reset(); $('search').value = ''; startSearch(); });
+$('reset').addEventListener('click', () => { $('filters').reset(); $('search').value = ''; history.replaceState(null, '', '#catalog'); startSearch(); });
 $('previous').addEventListener('click', () => { page--; startSearch({resetPage:false}); });
 $('next').addEventListener('click', () => { page++; startSearch({resetPage:false}); });
 $('page-size').addEventListener('change', () => startSearch());
 $('export').addEventListener('click', () => startSearch({resetPage:false, action:'export'}));
 document.addEventListener('keydown', event => { if (event.key === '/' && !['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)) { event.preventDefault(); $('search').focus(); } });
+window.addEventListener('hashchange', applyView);
+for (const id of ['view-catalog', 'view-upcoming']) $(id).addEventListener('click', event => {
+  if (location.hash === new URL(event.currentTarget.href).hash) { event.preventDefault(); applyView(); }
+});
+function refreshCalendarDate() {
+  if (!document.hidden && viewedDate !== todayISO() && $('filters').elements.entity_type.value === 'upcoming') startSearch();
+}
+document.addEventListener('visibilitychange', refreshCalendarDate);
+setInterval(refreshCalendarDate, 60000);
+if (location.hash === '#upcoming') {
+  $('filters').elements.entity_type.value = 'upcoming';
+  $('filters').elements.upcoming.value = 'yes';
+}
 
 try {
   manifest = await loadJSON('manifest.json');
