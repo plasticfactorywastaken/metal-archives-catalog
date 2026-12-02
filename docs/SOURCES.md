@@ -1,6 +1,16 @@
 # Source adapters and access evidence
 
-## Upcoming calendar added December 1, 2026
+## Current upcoming source: Metal-Archives only
+
+The user selected Metal-Archives as the sole upcoming-release source on December 1, 2026. Heavy Music HQ requests are disabled, its records are excluded from the public catalog and Sheets reports, and its prior observations remain archived in SQLite. The adapter code is retained but is not an active fallback.
+
+A fresh bounded check used the unchanged configured deterministic-worker identity and eight-second spacing. `https://www.metal-archives.com/robots.txt` returned HTTP 200 and permitted the public endpoint; `https://www.metal-archives.com/release/ajax-upcoming/json/1?sEcho=1&iDisplayStart=0&iDisplayLength=1` returned HTTP 403. All further MA requests stopped. The `metal-api.dev` robots request failed with URLError, so no API catalog endpoint was requested. No records were returned, saved or printed by these probes.
+
+[Metal-API's published documentation](https://metal-api.dev/) describes an unofficial service with band/album lookup and capped searches. It does not document an upcoming-release feed. Its provider's claim of MA approval is not independent verification. The app is configured to try permitted sources but has no successful live API connection.
+
+The active upcoming worker uses the MA public upcoming feed for real-ID discovery and release details for dates. It retains a durable cursor/queue, requires numeric IDs matching MA album URLs, stops on blocking responses, and never treats source failure as release removal. Weekly retries remain enabled; an unavailable source is shown explicitly rather than replaced.
+
+## Retired third-party calendar (disabled December 1, 2026)
 
 [Heavy Music HQ's release calendar](https://heavymusichq.com/heavy-metal-album-release-calendar/) is a free, public, maintained list of metal and related heavy-music announcements. The publisher [describes adding releases when it receives album information](https://heavymusichq.com/about-heavy-music-headquarters/getting-your-album-reviewed/); its calendar says dates are supplied by record companies and may change. It is not a complete Metal-Archives feed or a guarantee of release.
 
@@ -10,7 +20,7 @@ No explicit bulk-data reuse license was identified. The worker extracts attribut
 
 The provider has no per-release identifiers. `hmq:` IDs are deterministic hashes of normalized artist/title pairs, explicitly namespaced to this calendar. A changed date or label updates the existing identity; a corrected title may create a distinct entry. No fuzzy match or automatic Metal-Archives ID assignment is made. Source observation time and response hash remain separate from direct Metal-Archives verification. Dates that pass are unconfirmed past announcements, not proof of release. A missing announcement or failed fetch cannot delete existing records; the last successful calendar checkpoint and latest attempt are retained.
 
-The weekly Actions job runs this adapter independently before the Metal-Archives/API checks, so their access failures cannot prevent calendar refresh. The upcoming view excludes past dates at display time. Source data can become stale between weekly runs, and the app exposes calendar freshness rather than claiming real-time updates.
+This adapter ran on the first December 1 publication but is now disabled by the MA-only source preference. The upcoming view excludes past dates at display time. Source data can become stale between weekly runs, and the app exposes calendar freshness rather than claiming real-time updates.
 
 The worker is ordinary deterministic Python. It does not use an LLM, browser
 automation, cookies, login, proxies, CAPTCHA solvers, or alternate identities.

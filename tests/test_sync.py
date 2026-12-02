@@ -92,32 +92,21 @@ class SyncTests(unittest.TestCase):
 
     def test_independent_calendar_runs_before_blocked_ma_probes(self):
         order = []
-        def refresh(store, settings, run_id=None):
-            order.append("calendar")
-            store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic upcoming",
-                          "source_system": "Heavy Music HQ", "is_upcoming": True}, run_id,
-                         source="heavy_music_hq", review_pending=False)
-            store.upsert({"entity_type": "upcoming", "entity_id": "hmq:old", "name": "Synthetic retained listing",
-                          "source_system": "Heavy Music HQ", "is_upcoming": False,
-                          "lifecycle_status": "withdrawn_from_calendar"}, run_id,
-                         source="heavy_music_hq", review_pending=False)
-            return {"status": "success", "processed": 1, "error_summary": [],
-                    "upcoming_feed_status": "success", "upcoming_feed_inserted": 1}
         class Blocked(FakeSource):
+            def discover_upcoming(self, checkpoint=None, limit=25):
+                order.append("ma_upcoming")
+                raise SourceBlocked("HTTP 403")
             def probe(self):
-                order.append("ma_probe")
-                return {"status": "blocked"}
-        engine = self.engine(api=Blocked(), website=Blocked(), upcoming_feed_enabled=True)
-        with patch("catalog_mirror.sync.run_upcoming_sync", side_effect=refresh):
+                raise AssertionError("A blocked upcoming request must stop the MA host")
+        engine = self.engine(api=FakeSource(status="unavailable"), website=Blocked(), upcoming_feed_enabled=True)
+        with patch("catalog_mirror.upcoming.CalendarClient.fetch", side_effect=AssertionError("No substitute source")):
             result = engine.run("batch", limit=1)
-        self.assertEqual(order, ["calendar", "ma_probe", "ma_probe"])
-        self.assertEqual(result["upcoming_feed_status"], "success")
+        self.assertEqual(order, ["ma_upcoming"])
+        self.assertEqual(result["upcoming_feed_status"], "blocked")
         self.assertEqual(result["status"], "partial")
-        self.assertEqual(result["records_discovered"], 1)
-        self.assertEqual(result["records_checked"], 2)
-        self.assertEqual(self.store.summary()["weekly"]["records_checked"], 2)
+        self.assertEqual(result["records_discovered"], 0)
         self.assertEqual(len(self.store.runs()), 1)
-        self.assertEqual(self.store.summary()["weekly"]["new_upcoming_releases"], 1)
+        self.assertEqual(self.store.summary()["weekly"]["new_upcoming_releases"], 0)
         self.assertEqual(engine.pending(), 0)
         self.assertIsNone(self.store.get("release", "hmq:fixture"))
 
@@ -127,12 +116,52 @@ class SyncTests(unittest.TestCase):
                           prior, source="heavy_music_hq", review_pending=False)
         original = self.store.get("upcoming", "hmq:fixture")
         engine = self.engine(upcoming_feed_enabled=True, seed_records=[band(1)])
-        with patch("catalog_mirror.sync.run_upcoming_sync", side_effect=SourceUnavailable("Synthetic outage")):
+        with patch("catalog_mirror.upcoming.CalendarClient.fetch", side_effect=AssertionError("No substitute source")):
             result = engine.run("test", limit=1)
-        self.assertEqual(result["upcoming_feed_failures"], 1)
-        self.assertEqual(result["status"], "partial")
         self.assertEqual(self.store.get("upcoming", "hmq:fixture"), original)
         self.assertEqual(self.store.get("band", "1")["verification_status"], "verified")
+
+    def test_ma_upcoming_bounded_resume_and_empty_feed(self):
+        def album(number):
+            return {"entity_type": "release", "entity_id": str(number), "name": "Synthetic album",
+                    "source_url": f"https://www.metal-archives.com/albums/B/A/{number}", "is_upcoming": True}
+        class Paged(FakeSource):
+            def probe(self): raise AssertionError("No band probe")
+            def discover(self, *args): raise AssertionError("No alphabetical discovery")
+            def discover_upcoming(self, checkpoint=None, limit=25):
+                offset = (checkpoint or {}).get("offset", 0)
+                values = [album(1), album(2)][offset:offset + limit]
+                return values, {"offset": offset + len(values), "done": offset + len(values) >= 2}, 2
+            def fetch(self, kind, entity_id, url=None):
+                self.fetched.append((kind, entity_id))
+                value = album(entity_id)
+                return [value, {**value, "entity_type": "upcoming", "expected_release_date": "2099-01-01"}]
+        source = Paged()
+        engine = self.engine(website=source)
+        first = engine.run_upcoming(limit=1)
+        self.assertEqual(first["processed"], 1)
+        self.assertEqual(first["upcoming_feed_status"], "partial")
+        second = engine.run_upcoming(limit=1)
+        self.assertEqual(second["upcoming_feed_status"], "success")
+        self.assertEqual(source.fetched, [("release", "1"), ("release", "2")])
+        self.assertEqual(self.store.public_upcoming_feed()["upcoming_count"], 2)
+        empty = self.engine(website=UpcomingSource([])).run_upcoming(limit=1)
+        self.assertEqual(empty["upcoming_feed_status"], "success")
+        self.assertEqual(empty["processed"], 0)
+        self.assertIsNotNone(self.store.get("upcoming", "1"))
+
+    def test_ma_upcoming_403_retains_jobs_and_never_fetches_second_album(self):
+        values = [{"entity_type": "release", "entity_id": str(i), "source_url": f"https://www.metal-archives.com/albums/{i}"} for i in (1, 2)]
+        source = UpcomingSource(values, records={("release", "1"): SourceBlocked("403")})
+        engine = self.engine(website=source)
+        self.store.set_checkpoint("upcoming_feed", {"source_system": "Heavy Music HQ", "upcoming_count": 400})
+        result = engine.run_upcoming(limit=2)
+        self.assertEqual(source.fetched, [("release", "1")])
+        self.assertEqual(result["upcoming_feed_status"], "blocked")
+        self.assertEqual(result["records_remaining"], 2)
+        self.assertEqual(self.store.public_upcoming_feed()["source_system"], "Metal-Archives")
+        self.assertIsNone(self.store.public_upcoming_feed()["last_success_at"])
+        self.assertEqual(self.store.get_checkpoint("archived_upcoming_feed:heavy_music_hq")["upcoming_count"], 400)
     def test_resume_after_interruption_keeps_queue_and_checkpoint(self):
         source = FakeSource(pages=[[{**band(1), "_discovery_only": True}]], interrupt=KeyboardInterrupt())
         e = self.engine(website=source)

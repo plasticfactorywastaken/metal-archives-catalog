@@ -13,7 +13,8 @@ for (const name of ['index.html', 'app.js', 'worker.js', 'query.mjs', 'partition
 }
 const manifest = await (await fetch(new URL('data/manifest.json', base), {cache:'no-store'})).json();
 const summary = await (await fetch(new URL('data/summary.json', base), {cache:'no-store'})).json();
-assert.ok(manifest.partitions.some(part => part.entity_type === 'upcoming'), 'Upcoming partitions missing');
+assert.equal(manifest.upcoming_feed?.source_system, 'Metal-Archives', 'Upcoming source preference differs');
+assert.equal(manifest.upcoming_feed?.requested_source, 'metal_archives', 'Upcoming source preference missing');
 let handler, result;
 const errors = [];
 globalThis.self = {
@@ -30,10 +31,14 @@ await handler({data:request});
 assert.ok(result, 'Worker did not complete');
 assert.equal(errors.length, 0, 'Worker reported data errors');
 assert.equal(result.failures, 0, 'Partition failed');
-assert.ok(result.total > 0, 'No current upcoming entries');
-assert.ok(result.rows.length > 0 && result.rows.length <= 50, 'Invalid result page');
+assert.ok(result.rows.length <= 50, 'Invalid result page');
+if (result.total > 0) assert.ok(result.rows.length > 0, 'Result page missing');
+else assert.ok(manifest.upcoming_feed?.status, 'Empty results need explicit source status');
 assert.ok(result.rows.every(row => row.entity_type === 'upcoming'), 'Non-upcoming entity in results');
-assert.ok(result.rows.filter(row => row.entity_id.startsWith('hmq:')).every(row => row.source_system === 'Heavy Music HQ' && !row.ma_url && !row.ma_release_id), 'Calendar identity/provenance mismatch');
+assert.ok(result.rows.every(row => {
+  const url = new URL(row.source_url);
+  return /^\d+$/.test(row.entity_id) && url.protocol === 'https:' && ['www.metal-archives.com', 'metal-archives.com'].includes(url.hostname) && url.pathname.startsWith('/albums/') && url.pathname.endsWith('/' + row.entity_id);
+}), 'A non-Metal-Archives release appeared');
 for (let i=1; i<result.rows.length; i++) assert.ok(compareUpcomingKeys(upcomingKey(result.rows[i - 1]), upcomingKey(result.rows[i])) <= 0, 'Dates not sorted');
 const first = result;
 if (result.total > 50) {
@@ -48,5 +53,5 @@ if (result.total > 50) {
 console.log(JSON.stringify({verified:true, entity_counts:summary.entity_counts,
   upcoming_total:first.total, upcoming_records_scanned:first.scanned,
   first_page_rows:first.rows.length, second_page_rows:first.total > 50 ? result.rows.length : 0,
-  first_date:first.rows[0].expected_release_date || first.rows[0].release_date,
+  first_date:first.rows[0]?.expected_release_date || first.rows[0]?.release_date || null,
   upcoming_feed:summary.upcoming_feed || null}));

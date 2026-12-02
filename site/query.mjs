@@ -77,8 +77,30 @@ export function upcomingDate(record) {
   return validDay(record.expected_release_date) || validDay(record.release_date);
 }
 
+export function isHiddenCalendarRecord(record) {
+  if (/^hmq:/i.test(scalar(record.entity_id)) || /heavy\s*music\s*hq/i.test(scalar(record.source_system))) return true;
+  try { return /(^|\.)heavymusichq\.com$/i.test(new URL(record.source_url || record.ma_url).hostname); }
+  catch { return false; }
+}
+
+export function isMetalArchivesRelease(record) {
+  if (!['release', 'upcoming'].includes(record.entity_type) || isHiddenCalendarRecord(record)) return false;
+  if (record.source_system && normalized(record.source_system) !== 'metal-archives') return false;
+  const id = scalar(record.entity_id);
+  if (!/^[1-9][0-9]{0,29}$/.test(id)) return false;
+  try {
+    const url = new URL(safeSourceURL(record.source_url || record.ma_url));
+    const parts = url.pathname.replace(/^\/+|\/+$/g, '').split('/');
+    return [2, 4].includes(parts.length) && parts[0] === 'albums' && parts.at(-1) === id && parts.every(part => part && !['.', '..'].includes(part));
+  } catch { return false; }
+}
+
+export function isPublicRecord(record) {
+  return !isHiddenCalendarRecord(record) && (record.entity_type !== 'upcoming' || isMetalArchivesRelease(record));
+}
+
 export function isUpcoming(record, asOf = todayISO()) {
-  if (!['release', 'upcoming'].includes(record.entity_type)) return false;
+  if (!isMetalArchivesRelease(record)) return false;
   const flagged = [true, 1, '1', 'true'].includes(record.is_upcoming);
   if (!flagged) return false;
   const expired = ['released', 'expired', 'cancelled', 'canceled', 'removed', 'missing', 'date_passed_unconfirmed', 'withdrawn_from_calendar'];
@@ -104,22 +126,35 @@ export function safeSourceURL(value) {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return '';
     const archive = ['www.metal-archives.com', 'metal-archives.com'].includes(url.hostname) && !url.pathname.startsWith('/board');
-    const calendar = ['heavymusichq.com', 'www.heavymusichq.com'].includes(url.hostname) && url.pathname === '/heavy-metal-album-release-calendar/';
-    return archive || calendar ? url.href : '';
+    return archive ? url.href : '';
   } catch { return ''; }
 }
 
 export function recordProvenance(record) {
-  const external = record.entity_type === 'upcoming' && scalar(record.entity_id).startsWith('hmq:');
   return {
-    external,
-    idLabel: external ? 'Heavy Music HQ source ID (not a Metal-Archives ID)' : record.entity_type === 'release' ? 'Release ID' : 'ID',
-    sourceName: external ? 'Heavy Music HQ calendar' : scalar(record.source_system),
+    idLabel: record.entity_type === 'upcoming' ? 'Metal-Archives release ID' : record.entity_type === 'release' ? 'Release ID' : 'ID',
+    sourceName: record.entity_type === 'upcoming' ? 'Metal-Archives' : scalar(record.source_system),
     sourceURL: safeSourceURL(record.source_url || record.ma_url),
   };
 }
 
-export function runStatusNotice(latest = {}) {
+export function upcomingSourceState(feed, latest = {}) {
+  const metalArchives = feed && (feed.requested_source === 'metal_archives' || feed.source_system === 'Metal-Archives');
+  let status = metalArchives ? feed.status : (latest.website_status === 'blocked' ? 'blocked' : 'unavailable');
+  if (!['success', 'partial', 'blocked', 'unavailable', 'error', 'disabled'].includes(status)) status = 'unavailable';
+  const messages = {
+    success: 'The latest Metal-Archives upcoming refresh succeeded. Source dates may change.',
+    partial: 'The latest Metal-Archives upcoming refresh was partial. Previously imported records may be out of date.',
+    blocked: 'Metal-Archives access is blocked. No current source refresh is available; previously imported records may be out of date.',
+    unavailable: 'Metal-Archives upcoming releases are unavailable. No successful source refresh has been reported.',
+    error: 'The Metal-Archives upcoming refresh failed. Previously imported records may be out of date.',
+    disabled: 'The Metal-Archives upcoming refresh is disabled. Previously imported records may be out of date.',
+  };
+  return {status, message:messages[status], attemptedAt:metalArchives ? feed.attempted_at || feed.checked_at : null,
+    lastSuccessAt:metalArchives ? feed.last_success_at : null};
+}
+
+export function runStatusNotice(latest = {}, upcomingFeed) {
   if (!['partial', 'failed', 'blocked'].includes(latest.status)) return '';
   let errors = latest.error_summary;
   if (typeof errors === 'string') {
@@ -129,12 +164,13 @@ export function runStatusNotice(latest = {}) {
     if (typeof error === 'string') return error.trim();
     if (error && typeof error === 'object') return [error.message, error.error, error.reason].find(value => typeof value === 'string') || '';
     return '';
-  }).filter(Boolean).slice(0, 3);
+  }).filter(message => message && !/heavy\s*music\s*hq|heavymusichq|hmq:/i.test(message)).slice(0, 3);
   const sourcesUnchecked = ['api_status', 'website_status'].every(key => !latest[key] || ['not_checked', 'skipped', 'disabled'].includes(latest[key]));
-  if (latest.upcoming_feed_status === 'success' && latest.sheets_status === 'failed' && sourcesUnchecked && !messages.length) {
-    return 'Upcoming calendar refreshed; Google Sheets reporting not connected. Catalog data is available here.';
+  const state = upcomingSourceState(upcomingFeed, latest);
+  if (latest.upcoming_feed_status === 'success' && state.status === 'success' && latest.sheets_status === 'failed' && sourcesUnchecked && !messages.length) {
+    return 'Metal-Archives upcoming releases refreshed; Google Sheets reporting not connected. Catalog data is available here.';
   }
-  const feed = latest.upcoming_feed_status ? ` Upcoming calendar: ${scalar(latest.upcoming_feed_status)}.` : '';
+  const feed = latest.upcoming_feed_status || upcomingFeed ? ` Metal-Archives upcoming source: ${state.status}.` : '';
   return `Latest synchronization is ${latest.status}.${feed} Previously imported data is retained. ${messages.join('; ') || 'See source status and review items for details.'}`;
 }
 
@@ -162,6 +198,7 @@ function related(record, type) {
 }
 
 export function matches(record, filters = {}) {
+  if (!isPublicRecord(record)) return false;
   if (filters.entity_type && record.entity_type !== filters.entity_type) return false;
   if (!includes([record.name, record.title, record.entity_id], filters.name)) return false;
   for (const type of ['band', 'release', 'song', 'label', 'artist']) {

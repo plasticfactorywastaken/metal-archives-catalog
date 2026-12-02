@@ -19,7 +19,7 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 
-from .store import ENTITY_TYPES, Store, canonical_json, utcnow
+from .store import ENTITY_TYPES, PUBLIC_ENTITY_WHERE, PUBLIC_REVIEW_WHERE, Store, canonical_json, utcnow
 
 
 def csv_cell(value):
@@ -186,7 +186,7 @@ def export_catalog(store: Store, output_dir: str | Path, partition_size: int = 1
         "csv_formula_escaping": "Leading spreadsheet formula characters are prefixed with an apostrophe; JSON and SQLite preserve exact values.",
         "download_formats": {
             "entity_csv": "Complete entity CSV partitions (.csv.gz); decompress gzip before opening in a spreadsheet." if compressed else "Complete entity CSV partitions (.csv).",
-            "history_csv": "Complete per-field change history CSV partitions (.csv.gz); no historical rows are omitted." if compressed else "Complete per-field change history CSV partitions (.csv); no historical rows are omitted.",
+            "history_csv": "Per-field change history for the published catalog; archived records outside the public source scope remain in SQLite.",
         },
     }
     # Snapshot origin belongs to persisted catalog state, not the latest run.
@@ -203,7 +203,8 @@ def export_catalog(store: Store, output_dir: str | Path, partition_size: int = 1
         manifest["album_snapshot"] = {field: albums.get(field) for field in fields}
         manifest["album_snapshot"]["publication_is_observation_date"] = False
         manifest["album_snapshot"]["complete_means"] = "Album source files processed; not complete or current Metal-Archives coverage."
-    upcoming_feed = store.get_checkpoint("upcoming_feed")
+    manifest["catalog_scope"] = "Upcoming entries require numeric Metal-Archives release IDs and matching Metal-Archives album URLs. Other-source upcoming records remain archived in SQLite."
+    upcoming_feed = store.public_upcoming_feed()
     if isinstance(upcoming_feed, dict):
         manifest["upcoming_feed"] = upcoming_feed
     try:
@@ -212,7 +213,7 @@ def export_catalog(store: Store, output_dir: str | Path, partition_size: int = 1
         lookup = lru_cache(maxsize=512)(store.get)
         for entity_type in ENTITY_TYPES:
             directory = staging / entity_type
-            faceted = (with_search_facets(record, lookup) for record in store.iter_entities(entity_type))
+            faceted = (with_search_facets(record, lookup) for record in store.iter_entities(entity_type, public_only=True))
             for index, records in enumerate(chunks(faceted, partition_size)):
                 directory.mkdir(exist_ok=True)
                 suffix = ".gz" if compressed else ""
@@ -233,25 +234,25 @@ def export_catalog(store: Store, output_dir: str | Path, partition_size: int = 1
                 manifest["total_records"] += len(records)
                 budget(json_path, csv_path)
         history = staging / "history"
-        for index, changes in enumerate(chunks(store.iter_changes(), partition_size)):
+        for index, changes in enumerate(chunks(store.iter_changes(public_only=True), partition_size)):
             history.mkdir(exist_ok=True)
             csv_path = history / f"changes-{index:06d}.csv{'.gz' if compressed else ''}"
             csv_description = write_csv(csv_path, changes, compressed=compressed)
             manifest["change_partitions"].append({"path": csv_path.relative_to(staging).as_posix(), "count": len(changes), **csv_description})
             budget(csv_path)
-        summary = store.summary()
+        summary = store.summary(public_only=True)
         if "historical_snapshot" in manifest:
             summary["historical_snapshot"] = manifest["historical_snapshot"]
         if "album_snapshot" in manifest:
             summary["album_snapshot"] = manifest["album_snapshot"]
         recent_runs = store.runs(limit=104)
-        recent_changes = list(store.iter_changes(limit=1000))
+        recent_changes = list(store.iter_changes(limit=1000, public_only=True))
         reviews = []
-        for row in store.conn.execute("SELECT * FROM review_queue WHERE review_status='unresolved' ORDER BY updated_at DESC LIMIT 1000"):
+        for row in store.conn.execute("SELECT * FROM review_queue WHERE review_status='unresolved' AND " + PUBLIC_REVIEW_WHERE + " ORDER BY updated_at DESC LIMIT 1000"):
             value = dict(row)
             value["details"] = json.loads(value.pop("details_json"))
             reviews.append(value)
-        manifest["changes_total"] = store.conn.execute("SELECT COUNT(*) FROM changes").fetchone()[0]
+        manifest["changes_total"] = store.conn.execute("SELECT COUNT(*) FROM changes WHERE " + PUBLIC_ENTITY_WHERE).fetchone()[0]
         manifest["changes_preview_limit"] = 1000
         manifest["runs_preview_limit"] = 104
         manifest["reviews_preview_limit"] = 1000

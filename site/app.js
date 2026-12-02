@@ -1,4 +1,4 @@
-import {scalar, genres, primaryGenre, classificationValue, needsClassification, safeDataURL, historicalSnapshotNotice, albumSnapshotNotice, todayISO, upcomingDate, safeSourceURL, recordProvenance, runStatusNotice} from './query.mjs';
+import {scalar, genres, primaryGenre, classificationValue, needsClassification, safeDataURL, historicalSnapshotNotice, albumSnapshotNotice, todayISO, upcomingDate, safeSourceURL, recordProvenance, runStatusNotice, upcomingSourceState, isPublicRecord} from './query.mjs';
 
 const $ = id => document.getElementById(id);
 const baseURL = new URL('./data/', document.baseURI).href;
@@ -67,9 +67,8 @@ function renderUpcomingContext(filters) {
   $('filters').elements.upcoming.value = 'yes';
   $('upcoming-date-label').textContent = `Soonest first · from ${filters.as_of_date} onward (your local date)`;
   const feed = manifest?.upcoming_feed || summary.upcoming_feed;
-  $('upcoming-feed-status').textContent = feed
-    ? `Calendar fetch: ${scalar(feed.status) || 'unknown'} · Last successful fetch: ${feed.last_success_at ? date(feed.last_success_at) : 'Not recorded'}${feed.source_modified_at ? ` · Source updated: ${date(feed.source_modified_at)}` : ''}`
-    : 'Calendar source has not published a fetch report yet.';
+  const state = upcomingSourceState(feed, summary.latest_run || runs[0]);
+  $('upcoming-feed-status').textContent = `${state.message}${state.attemptedAt ? ` Last attempt: ${date(state.attemptedAt)}.` : ''}${state.lastSuccessAt ? ` Last successful refresh: ${date(state.lastSuccessAt)}.` : ''}`;
 }
 
 function applyView() {
@@ -99,6 +98,7 @@ function setBusy(value) {
 function renderRows(records) {
   const fragment = document.createDocumentFragment();
   for (const record of records) {
+    if (!isPublicRecord(record)) continue;
     const row = document.createElement('tr');
     const name = document.createElement('td');
     const provenance = recordProvenance(record);
@@ -128,15 +128,9 @@ function renderRows(records) {
     else if (record.release_year) details.append(textElement('span', `Year ${record.release_year}`, 'secondary-text'));
     if (record.release_type) details.append(textElement('span', record.release_type, 'secondary-text'));
     const verification = document.createElement('td');
-    if (provenance.external) {
-      verification.append(sourceLink(provenance.sourceURL, provenance.sourceName, 'verification'));
-      verification.append(textElement('span', 'Pending Metal-Archives verification', 'secondary-text'));
-      verification.append(textElement('span', `Calendar checked: ${record.source_checked_at ? date(record.source_checked_at) : 'Not recorded'}`, 'secondary-text'));
-      if (record.source_updated_at || record.source_modified_at) verification.append(textElement('span', `Source updated: ${date(record.source_updated_at || record.source_modified_at)}`, 'secondary-text'));
-    } else {
-      verification.append(textElement('span', scalar(record.verification_status).replaceAll('_', ' ') || 'Unverified', 'verification'));
-      verification.append(textElement('span', date(record.last_checked), 'secondary-text'));
-    }
+    verification.append(textElement('span', scalar(record.verification_status).replaceAll('_', ' ') || 'Unverified', 'verification'));
+    verification.append(textElement('span', date(record.last_checked), 'secondary-text'));
+    if (record.entity_type === 'upcoming') verification.append(sourceLink(provenance.sourceURL, 'Metal-Archives release', 'secondary-text'));
     if (record.active_status && record.active_status !== 'active') verification.append(textElement('span', record.active_status, 'secondary-text needs-review'));
     row.append(name, genre, classification, details, verification);
     fragment.append(row);
@@ -202,7 +196,11 @@ function createWorker() {
       if (!data.rows.length) {
         if (!manifest.total_records) empty('The catalog is waiting.', 'The application is ready. A successful initial import is needed before real catalog records can appear.');
         else if (data.failures) empty('Some data is unavailable.', 'This search could not read all data partitions. Try again after the next successful publication.');
-        else if ($('filters').elements.entity_type.value === 'upcoming') empty('No future announcements match.', 'Try a broader band or title. Past dates, expired announcements, and records without a confirmed calendar date are excluded; an elapsed date does not confirm a release.');
+        else if ($('filters').elements.entity_type.value === 'upcoming') {
+          const state = upcomingSourceState(manifest.upcoming_feed || summary.upcoming_feed, summary.latest_run || runs[0]);
+          if (['blocked', 'unavailable', 'error', 'disabled'].includes(state.status)) empty('Metal-Archives upcoming releases are unavailable.', `${state.message} No eligible Metal-Archives records match this view.`);
+          else empty('No upcoming Metal-Archives releases match.', 'Try a broader band or title. Past dates and records without a complete expected release date are excluded; a passed date does not confirm a release.');
+        }
         else empty('No matching records.', 'Try removing a filter or searching a broader name or genre. Missing metadata is not treated as a match.');
       }
       if (data.failures) showNotice(`${data.failures} data partition(s) could not be read. These results are partial; no records have been deleted.`);
@@ -267,11 +265,11 @@ function renderSummary() {
   }
   $('summary-counts').replaceChildren(fragment);
   const checkpoint = summary.checkpoint || latest.checkpoint;
-  if (checkpoint && !(typeof checkpoint === 'object' && !Object.keys(checkpoint).length)) {
+  if (checkpoint && !(typeof checkpoint === 'object' && !Object.keys(checkpoint).length) && !/heavy\s*music\s*hq|heavymusichq|hmq:/i.test(JSON.stringify(checkpoint))) {
     $('checkpoint').textContent = `Checkpoint: ${typeof checkpoint === 'object' ? JSON.stringify(checkpoint) : checkpoint}`;
     $('checkpoint').hidden = false;
   }
-  const statusNotice = runStatusNotice(latest);
+  const statusNotice = runStatusNotice(latest, manifest.upcoming_feed || summary.upcoming_feed);
   if (statusNotice) showNotice(statusNotice);
   if (!totalRecords) showNotice('No live catalog has been imported. Coverage and confidence remain unknown until source discovery and verification succeed.');
   for (const run of runs) {
@@ -305,7 +303,7 @@ function renderHistoricalNotice() {
 }
 
 function renderChanges(changes) {
-  const entries = Array.isArray(changes) ? changes : changes.changes || [];
+  const entries = (Array.isArray(changes) ? changes : changes.changes || []).filter(isPublicRecord);
   const fragment = document.createDocumentFragment();
   for (const change of entries.slice(0, 100)) {
     const row = document.createElement('tr');
@@ -321,7 +319,7 @@ function renderChanges(changes) {
     fragment.append(row);
   }
   $('change-rows').replaceChildren(fragment);
-  $('changes-note').textContent = entries.length ? `Showing ${Math.min(entries.length, 100)} recent field changes. Full history is retained in the SQLite snapshot and change exports.` : 'No changes recorded.';
+  $('changes-note').textContent = entries.length ? `Showing ${Math.min(entries.length, 100)} recent field changes. Full history is retained in the SQLite snapshot and change exports.` : 'No public record changes to show.';
 }
 
 $('filters').addEventListener('submit', event => { event.preventDefault(); startSearch(); });

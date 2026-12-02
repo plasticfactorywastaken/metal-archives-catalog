@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {gzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {matches, genres, needsClassification, isUpcoming, csvCell, csvRow, safeDataURL, historicalSnapshotNotice, albumSnapshotNotice, todayISO, upcomingDate, upcomingKey, compareUpcomingKeys, recordProvenance, safeSourceURL, runStatusNotice} from '../site/query.mjs';
+import {matches, genres, needsClassification, isUpcoming, csvCell, csvRow, safeDataURL, historicalSnapshotNotice, albumSnapshotNotice, todayISO, upcomingDate, upcomingKey, compareUpcomingKeys, recordProvenance, safeSourceURL, runStatusNotice, isMetalArchivesRelease, isPublicRecord, upcomingSourceState} from '../site/query.mjs';
 import {readPartition} from '../site/partition.mjs';
 import {UpcomingPage} from '../site/ordered-page.mjs';
 
@@ -11,6 +11,7 @@ const band = {entity_type:'band',entity_id:'100',name:'Test Band',genres_json:['
   primary_genre:'Death Metal',country:'Finland',location:'Helsinki',status:'Active',formed_in:'1992',
   ecommerce_primary_class:'Extreme metal',classification_status:'mapped',last_changed_at:'2026-11-20T10:30:00Z'};
 const release = {entity_type:'release',entity_id:'200',name:'Test Release',band_id:'100',band_name:'Test Band',label_name:'Test Label',
+  source_system:'Metal-Archives',source_url:'https://www.metal-archives.com/albums/Synthetic_Band/Synthetic_Album/200',
   release_year:2027,release_date:'2027-02-01',release_type:'Full-length',is_upcoming:true,genres_json:'["Death Metal","Black Metal"]'};
 
 test('ordered genres retain duplicate values and JSON forms', () => {
@@ -72,47 +73,59 @@ test('upcoming string false is not truthy', () => {
   assert.equal(isUpcoming({...release,is_upcoming:0}, '2026-12-01'), false);
 });
 
-const announcement = (id, day, extras = {}) => ({entity_type:'upcoming',entity_id:`hmq:${id}`,name:'Synthetic Album',band_name:'Synthetic Band',
-  expected_release_date:day,is_upcoming:true,lifecycle_status:'upcoming',source_system:'Heavy Music HQ',
-  source_url:'https://heavymusichq.com/heavy-metal-album-release-calendar/',source_checked_at:'2026-12-01T10:00:00Z',verification_status:'pending',last_checked:null,...extras});
+const announcement = (id, day, extras = {}) => ({entity_type:'upcoming',entity_id:String(id),name:'Synthetic Album',band_name:'Synthetic Band',
+  expected_release_date:day,is_upcoming:true,lifecycle_status:'upcoming',source_system:'Metal-Archives',
+  source_url:`https://www.metal-archives.com/albums/Synthetic_Band/Synthetic_Album/${id}`,verification_status:'verified',last_checked:'2026-12-01T10:00:00Z',...extras});
+const calendarAnnouncement = {entity_type:'upcoming',entity_id:'hmq:synthetic',name:'Hidden historical calendar fixture',expected_release_date:'2027-01-05',
+  source_system:'Heavy Music HQ',source_url:'https://heavymusichq.com/heavy-metal-album-release-calendar/',is_upcoming:true};
 
 test('upcoming dates exclude stale, expired, withdrawn, and non-album records', () => {
   const today = '2026-12-01';
-  assert.equal(isUpcoming(announcement('today',today),today),true);
-  assert.equal(isUpcoming(announcement('future','2027-01-05'),today),true);
-  assert.equal(isUpcoming(announcement('old','2026-11-30'),today),false);
-  assert.equal(isUpcoming(announcement('unknown',''),today),false);
-  assert.equal(isUpcoming(announcement('impossible','2027-02-30'),today),false);
-  assert.equal(isUpcoming(announcement('month','2027-02'),today),false);
+  assert.equal(isUpcoming(announcement(1,today),today),true);
+  assert.equal(isUpcoming(announcement(2,'2027-01-05'),today),true);
+  assert.equal(isUpcoming(announcement(3,'2026-11-30'),today),false);
+  assert.equal(isUpcoming(announcement(4,''),today),false);
+  assert.equal(isUpcoming(announcement(5,'2027-02-30'),today),false);
+  assert.equal(isUpcoming(announcement(6,'2027-02'),today),false);
   for (const lifecycle_status of ['released','expired','cancelled','date_passed_unconfirmed','withdrawn_from_calendar']) {
-    assert.equal(isUpcoming(announcement('status','2027-01-05',{lifecycle_status}),today),false);
+    assert.equal(isUpcoming(announcement(7,'2027-01-05',{lifecycle_status}),today),false);
   }
-  assert.equal(isUpcoming(announcement('song','2027-01-05',{entity_type:'song'}),today),false);
-  assert.equal(isUpcoming(announcement('band','2027-01-05',{entity_type:'band'}),today),false);
-  assert.equal(isUpcoming(announcement('removed','2027-01-05',{active_status:'removed'}),today),false);
-  assert.equal(isUpcoming(announcement('withdrawn','2027-01-05',{listing_status:'withdrawn_from_calendar'}),today),false);
-  assert.equal(matches(announcement('future','2027-01-05'),{upcoming:'yes',as_of_date:today,release_from:'2027',release_to:'2027',band:'Synthetic'}),true);
+  assert.equal(isUpcoming(announcement(8,'2027-01-05',{entity_type:'song'}),today),false);
+  assert.equal(isUpcoming(announcement(9,'2027-01-05',{entity_type:'band'}),today),false);
+  assert.equal(isUpcoming(announcement(10,'2027-01-05',{active_status:'removed'}),today),false);
+  assert.equal(isUpcoming(announcement(11,'2027-01-05',{listing_status:'withdrawn_from_calendar'}),today),false);
+  assert.equal(matches(announcement(2,'2027-01-05'),{upcoming:'yes',as_of_date:today,release_from:'2027',release_to:'2027',band:'Synthetic'}),true);
   assert.equal(upcomingDate({release_date:'2027-01-05'}),'2027-01-05');
   assert.equal(todayISO(new Date(2026,11,1,23,59)),'2026-12-01');
 });
 
-test('calendar provenance uses source IDs and a restricted calendar link', async () => {
-  const provenance=recordProvenance(announcement('synthetic','2027-01-05'));
-  assert.equal(provenance.external,true);
-  assert.match(provenance.idLabel,/not a Metal-Archives ID/);
-  assert.equal(provenance.sourceName,'Heavy Music HQ calendar');
-  assert.equal(provenance.sourceURL,'https://heavymusichq.com/heavy-metal-album-release-calendar/');
+test('upcoming provenance accepts matching MA album identities only', async () => {
+  const record=announcement(123,'2027-01-05');
+  const provenance=recordProvenance(record);
+  assert.equal(provenance.idLabel,'Metal-Archives release ID');
+  assert.equal(provenance.sourceName,'Metal-Archives');
+  assert.equal(provenance.sourceURL,record.source_url);
+  assert.equal(isMetalArchivesRelease(record),true);
+  for (const fields of [{entity_id:'hmq:123'},{entity_id:'999'}, {entity_id:'0123'}, {source_url:'https://evil.test/albums/123'},
+    {source_url:'https://www.metal-archives.com/bands/123'}, {source_url:'https://www.metal-archives.com/albums/123/extra'},
+    {source_system:'Heavy Music HQ'}, {source_system:'Hugging Face / Metal-Archives'}]) assert.equal(isMetalArchivesRelease({...record,...fields}),false);
+  for (const fields of [{}, {entity_type:'release'}, {entity_type:'review'}]) {
+    assert.equal(isPublicRecord({...calendarAnnouncement,...fields}),false);
+    assert.equal(matches({...calendarAnnouncement,...fields},{}),false);
+  }
+  assert.equal(isUpcoming(calendarAnnouncement,'2026-12-01'),false);
   assert.equal(recordProvenance(release).idLabel,'Release ID');
   for (const url of ['https://evil.test/a','javascript:alert(1)','https://heavymusichq.com/arbitrary/','https://heavymusichq.com@evil.test/heavy-metal-album-release-calendar/','https://www.metal-archives.com/board/']) assert.equal(safeSourceURL(url),'');
   const html=await readFile(new URL('../site/index.html',import.meta.url),'utf8');
   assert.match(html,/href="#upcoming" id="view-upcoming"/);
-  assert.match(html,/hmq:/);
+  assert.match(html,/Only Metal-Archives records appear here/);
+  assert.doesNotMatch(html,/hmq:|Heavy Music HQ|heavymusichq/);
   assert.doesNotMatch(html,/<option value="song">|name="song"/);
-  assert.match(csvRow(announcement('synthetic','2027-01-05')),/Heavy Music HQ/);
+  assert.match(csvRow(record),/Metal-Archives/);
 });
 
 test('date ordering keeps one bounded page with deterministic ties and cursor continuation', () => {
-  const records=Array.from({length:1200},(_,i)=>announcement(String(i).padStart(4,'0'),`2027-01-${String(i%28+1).padStart(2,'0')}`));
+  const records=Array.from({length:1200},(_,i)=>announcement(i+1,`2027-01-${String(i%28+1).padStart(2,'0')}`));
   const expected=[...records].sort((a,b)=>compareUpcomingKeys(upcomingKey(a),upcomingKey(b)));
   const first=new UpcomingPage(25);
   for (const record of records) {first.add(record);assert.ok(first.heap.length<=25);}
@@ -125,12 +138,26 @@ test('date ordering keeps one bounded page with deterministic ties and cursor co
 
 test('run notices explain Sheets-only reporting failure and preserve actual source failures', () => {
   const latest={status:'partial',upcoming_feed_status:'success',sheets_status:'failed',api_status:'not_checked',website_status:'not_checked',error_summary:'[]'};
-  assert.match(runStatusNotice(latest),/^Upcoming calendar refreshed; Google Sheets reporting not connected/);
+  const feed={source_system:'Metal-Archives',requested_source:'metal_archives',status:'success'};
+  assert.match(runStatusNotice(latest,feed),/^Metal-Archives upcoming releases refreshed; Google Sheets reporting not connected/);
   assert.doesNotMatch(runStatusNotice(latest),/\[\]/);
-  assert.match(runStatusNotice({...latest,website_status:'blocked',error_summary:'[{"source":"website","error":"HTTP 403"}]'}),/Latest synchronization is partial.*Upcoming calendar: success.*HTTP 403/);
+  assert.match(runStatusNotice({...latest,website_status:'blocked',error_summary:'[{"source":"website","error":"HTTP 403"}]'}),/Latest synchronization is partial.*Metal-Archives upcoming source: blocked.*HTTP 403/);
   assert.doesNotMatch(runStatusNotice({...latest,website_status:'blocked'}),/reporting not connected/);
-  assert.match(runStatusNotice({...latest,upcoming_feed_status:'blocked',error_summary:'[]'}),/Upcoming calendar: blocked/);
+  assert.match(runStatusNotice({...latest,upcoming_feed_status:'blocked',error_summary:'[]'},{...feed,status:'blocked'}),/Metal-Archives upcoming source: blocked/);
   assert.equal(runStatusNotice({status:'success'}),'');
+});
+
+test('source state never treats an old calendar success as a MA refresh', () => {
+  const old={source_system:'Heavy Music HQ',status:'success',last_success_at:'2026-12-01T10:00:00Z'};
+  const missing=upcomingSourceState(old,{});
+  assert.equal(missing.status,'unavailable');
+  assert.equal(missing.lastSuccessAt,null);
+  assert.doesNotMatch(missing.message,/succeeded|connected/i);
+  const blocked=upcomingSourceState({source_system:'Metal-Archives',status:'blocked',attempted_at:'2026-12-01T11:00:00Z'});
+  assert.equal(blocked.status,'blocked');
+  assert.match(blocked.message,/access is blocked/);
+  assert.equal(blocked.attemptedAt,'2026-12-01T11:00:00Z');
+  assert.match(runStatusNotice({status:'partial',upcoming_feed_status:'success',sheets_status:'failed',error_summary:'[]'},old),/source: unavailable/);
 });
 
 test('historical notice distinguishes publication from observation and live verification', () => {
@@ -341,8 +368,8 @@ test('worker searches gzip and legacy partitions while omitting UI-excluded song
 
 test('upcoming worker scans only its partitions, sorts globally, and advances bounded pages', async () => {
   const payloads={
-    'later.json':[announcement('d','2027-03-01'),announcement('c','2027-02-01'),announcement('past','2026-11-30')],
-    'earlier.json':[announcement('a','2026-12-04'),announcement('b','2026-12-04'),announcement('released','2026-12-05',{lifecycle_status:'released'})],
+    'later.json':[announcement(4,'2027-03-01'),announcement(3,'2027-02-01'),announcement(5,'2026-11-30')],
+    'earlier.json':[announcement(1,'2026-12-04'),announcement(2,'2026-12-04'),announcement(6,'2026-12-05',{lifecycle_status:'released'}),calendarAnnouncement],
   };
   const messages=[],requests=[];
   let handler;
@@ -361,25 +388,55 @@ test('upcoming worker scans only its partitions, sorts globally, and advances bo
       filters:{entity_type:'upcoming',upcoming:'yes',as_of_date:'2026-12-01'},baseURL:'https://example.test/data/',pageSize:2,page:1};
     await handler({data:request});
     const first=messages.find(message=>message.kind==='result');
-    assert.deepEqual(first.rows.map(row=>row.entity_id),['hmq:a','hmq:b']);
+    assert.deepEqual(first.rows.map(row=>row.entity_id),['1','2']);
     assert.equal(first.total,4);
-    assert.equal(first.scanned,6);
+    assert.equal(first.scanned,7);
     assert.equal(first.failures,0);
     assert.equal(messages.filter(message=>message.kind==='preview').length,2,'earlier later-arriving dates replace the provisional page');
     assert.ok(messages.filter(message=>message.kind==='preview').every(message=>message.rows.length<=2));
     messages.length=0;
     await handler({data:{...request,requestId:42,page:2,afterKey:first.nextKey}});
     const second=messages.find(message=>message.kind==='result');
-    assert.deepEqual(second.rows.map(row=>row.entity_id),['hmq:c','hmq:d']);
+    assert.deepEqual(second.rows.map(row=>row.entity_id),['3','4']);
     assert.equal(second.total,4);
     assert.deepEqual(requests,['later.json','earlier.json','later.json','earlier.json']);
     messages.length=0;
     await handler({data:{...request,requestId:43,action:'export',page:2,afterKey:first.nextKey}});
     const exported=messages.find(message=>message.kind==='export');
     assert.equal(exported.exported,4,'export ignores page cursor');
-    assert.ok(exported.csv.indexOf('hmq:a')<exported.csv.indexOf('hmq:b'));
-    assert.ok(exported.csv.indexOf('hmq:b')<exported.csv.indexOf('hmq:c'));
-    assert.ok(exported.csv.indexOf('hmq:c')<exported.csv.indexOf('hmq:d'));
-    assert.doesNotMatch(exported.csv,/hmq:past|hmq:released/);
+    assert.ok(exported.csv.indexOf('"upcoming","1"')<exported.csv.indexOf('"upcoming","2"'));
+    assert.ok(exported.csv.indexOf('"upcoming","2"')<exported.csv.indexOf('"upcoming","3"'));
+    assert.ok(exported.csv.indexOf('"upcoming","3"')<exported.csv.indexOf('"upcoming","4"'));
+    assert.doesNotMatch(exported.csv,/"upcoming","[56]"|hmq:|Heavy Music HQ/);
+  } finally {globalThis.self=originalSelf;globalThis.fetch=originalFetch;}
+});
+
+test('old calendar partitions stay hidden in all-record search and CSV export', async () => {
+  const messages=[];
+  let handler;
+  const originalSelf=globalThis.self,originalFetch=globalThis.fetch;
+  globalThis.self={addEventListener:(_event,callback)=>{handler=callback;},postMessage:value=>messages.push(value)};
+  globalThis.fetch=async()=>new Response(JSON.stringify([calendarAnnouncement,band,announcement(8,'2027-01-06'),
+    announcement(9,'2027-01-07',{source_url:'https://www.metal-archives.com/albums/10'})]));
+  try {
+    await import('../site/worker.js?ma-only-public-catalog');
+    const request={requestId:51,action:'search',manifest:{partitions:[{path:'mixed.json'}]},filters:{},baseURL:'https://example.test/data/',pageSize:50};
+    await handler({data:request});
+    const result=messages.find(message=>message.kind==='result');
+    assert.equal(result.total,2);
+    assert.deepEqual(result.rows.map(row=>row.entity_id),['100','8']);
+    messages.length=0;
+    await handler({data:{...request,requestId:52,action:'export'}});
+    const exported=messages.find(message=>message.kind==='export');
+    assert.equal(exported.exported,2);
+    assert.doesNotMatch(exported.csv,/hmq:|Heavy Music HQ|Hidden historical calendar fixture/);
+    messages.length=0;
+    globalThis.fetch=async()=>new Response(JSON.stringify([calendarAnnouncement]));
+    await handler({data:{...request,requestId:53,manifest:{partitions:[{path:'mixed.json',entity_type:'upcoming'}]},filters:{entity_type:'upcoming',upcoming:'yes',as_of_date:'2026-12-01'}}});
+    const empty=messages.find(message=>message.kind==='result');
+    assert.equal(empty.total,0);
+    assert.equal(empty.scanned,1);
+    assert.deepEqual(empty.rows,[]);
+    assert.equal(empty.failures,0);
   } finally {globalThis.self=originalSelf;globalThis.fetch=originalFetch;}
 });

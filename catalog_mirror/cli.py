@@ -16,7 +16,6 @@ from .sync import SyncEngine
 from .snapshot import SnapshotImporter
 from .albums import AlbumSnapshotImporter
 from .album_enrichment import AlbumEnricher
-from .upcoming import run_upcoming_sync
 from .sheets import SheetsClient, apply_controls, controls_settings, report_tables, HEADERS, TAB_ORDER
 
 
@@ -50,9 +49,10 @@ def main(argv=None):
     enrichment.add_argument("--skip-sheets", action="store_true")
     sheets_sync = sub.add_parser("sync-sheets", help="Read private controls and refresh reports without requesting catalog sources")
     sheets_sync.add_argument("--skip-sheets", action="store_true")
-    upcoming = sub.add_parser("sync-upcoming", help="Refresh the independent public upcoming-release calendar without contacting Metal-Archives")
+    upcoming = sub.add_parser("sync-upcoming", help="Refresh only Metal-Archives upcoming listings and their album details")
     upcoming.add_argument("--skip-sheets", action="store_true")
-    upcoming.add_argument("--seconds", type=int, help="Time budget for the independent calendar source")
+    upcoming.add_argument("--seconds", type=int, help="Time budget for the Metal-Archives upcoming source")
+    upcoming.add_argument("--limit", type=int, help="Maximum upcoming album detail jobs")
     export = sub.add_parser("export")
     export.add_argument("--output")
     sub.add_parser("sheet-template")
@@ -68,7 +68,7 @@ def main(argv=None):
             print(json.dumps({"status":"initialized","records":store.summary()["total_records"]}))
             return 0
         if args.command == "summary":
-            summary = store.summary()
+            summary = store.summary(public_only=True)
             print(json.dumps({k:v for k,v in summary.items() if k != "latest_run"}, indent=2))
             return 0
         if args.command == "sheet-template":
@@ -87,7 +87,7 @@ def main(argv=None):
             return 0
         if args.command == "export":
             manifest = export_catalog(store, args.output or settings["export_directory"])
-            print(json.dumps({"status":"exported","records":store.summary()["total_records"]}))
+            print(json.dumps({"status":"exported","records":manifest["total_records"]}))
             return 0
         if args.command not in {"bootstrap-snapshot", "bootstrap-albums", "enrich-albums", "sync-sheets", "sync-upcoming"}:
             transport = Transport(cache_dir=settings.get("cache_directory"),
@@ -118,9 +118,11 @@ def main(argv=None):
         elif args.command == "enrich-albums":
             result = AlbumEnricher(store).run(args.mode,args.limit,args.seconds,include_discography=not args.bands_only)
         elif args.command == "sync-upcoming":
-            if args.seconds is not None:
-                settings["upcoming_feed_seconds"] = args.seconds
-            result = run_upcoming_sync(store, settings)
+            transport = Transport(cache_dir=settings.get("cache_directory"),
+                min_interval=settings.get("request_interval_seconds",8), user_agent=settings.get("user_agent", "CatalogMirror/0.1"),
+                timeout=settings.get("request_timeout_seconds",25), max_retries=settings.get("max_retries",2))
+            website = WebsiteSource(transport, settings.get("website_base_url", "https://www.metal-archives.com"))
+            result = SyncEngine(store, None, website, settings).run_upcoming(args.limit, args.seconds)
         elif args.command == "sync-sheets":
             run_id = store.start_run("sheets_only")
             store.finish_run(run_id, status="success", api_status="not_checked", website_status="not_checked")
@@ -146,8 +148,6 @@ def main(argv=None):
             report["upcoming_feed"] = store.get_checkpoint("upcoming_feed", {})
             report.update({key: value for key, value in result.items() if key.startswith("upcoming_feed_")})
         print(json.dumps(report))
-        if args.command == "sync-upcoming" and result.get("status") != "success":
-            return 1
         return 1 if args.command == "sync-sheets" and store.runs(1)[0].get("sheets_status") != "connected" else 0
 
 

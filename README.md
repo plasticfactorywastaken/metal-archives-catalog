@@ -8,13 +8,11 @@ To retry publication after a hosting failure, run **Publish saved catalog**. It 
 
 ## Upcoming albums
 
-**Live now:** 402 upcoming announcements were imported on December 1, 2026, spanning December 4, 2026 through May 21, 2027. The catalog now contains 888,927 records; the existing 692,445 albums, 182,542 bands and 13,538 labels are unchanged.
+[Upcoming albums](https://plasticfactorywastaken.github.io/metal-archives-catalog/#upcoming) uses **Metal-Archives only**, as requested on December 1, 2026. Heavy Music HQ is disabled and its earlier entries are excluded from public results and Sheets reports. They remain in SQLite history for audit and recovery; no manual data is deleted.
 
-Open [Upcoming albums](https://plasticfactorywastaken.github.io/metal-archives-catalog/#upcoming) to see the public Heavy Music HQ calendar, ordered by expected release date. It covers metal and related heavy music; inclusion is an announcement, not confirmation that an album has shipped. Dates may change, and coverage is not exhaustive. Past dates leave this view automatically. Album-level releases can include EPs and reissues; individual songs are not imported.
+The latest permitted check received HTTP 403 from Metal-Archives' upcoming endpoint. The unofficial `metal-api.dev` service is also unavailable, and its published API does not document an upcoming-release endpoint. The app therefore shows an honest source-unavailable state until Metal-Archives access succeeds. It does not substitute another calendar or imply an API connection.
 
-The existing Monday 09:17 UTC workflow refreshes this calendar independently before checking the Metal-Archives sources. It requires no account, API key, paid service or running computer. **Refresh upcoming albums** can also be run manually; changes to its adapter or workflow trigger a cloud refresh and publication. Each run restores the newest saved catalog first. A failed fetch or parser check preserves the last good calendar and reports its age/status.
-
-Calendar entries retain Heavy Music HQ attribution and explicit `hmq:` IDs. These are separate upcoming entities, never invented Metal-Archives release IDs. Band, album title, announced date and label are factual calendar metadata; article text, pictures and tracks are excluded. A title correction can create a new calendar identity because this provider does not supply per-release IDs. See [source notes](docs/SOURCES.md) for access, provenance and lifecycle details.
+The Monday 09:17 UTC cloud workflow continues permitted Metal-Archives discovery and detail verification. **Refresh Metal-Archives upcoming albums** also supports a bounded manual run without alphabetic/band discovery. Dates come from verified MA release pages, identities must match genuine numeric MA release IDs and URLs, and past dates leave the upcoming view automatically. A block or failed parse preserves prior valid MA records and the source checkpoint. No proxy, identity rotation, login or CAPTCHA workaround is used.
 
 ## First usable catalog
 

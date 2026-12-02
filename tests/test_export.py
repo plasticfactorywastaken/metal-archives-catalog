@@ -44,16 +44,16 @@ class ExportTests(unittest.TestCase):
         self.assertIsNone(summary["estimated_coverage"])
         self.assertIsNone(summary["estimated_confidence"])
 
-    def test_calendar_provenance_survives_later_run_and_exports_no_ma_identity(self):
-        checkpoint = {"source_system": "Heavy Music HQ", "status": "success", "upcoming_count": 1,
-                      "source_url": "https://heavymusichq.com/heavy-metal-album-release-calendar/",
-                      "last_success_at": "2030-01-01T00:00:00Z", "non_ma_ids": True, "ma_verification": False}
+    def test_ma_upcoming_provenance_survives_later_run(self):
+        checkpoint = {"source_system": "Metal-Archives", "status": "success", "upcoming_count": 1,
+                      "source_url": "https://www.metal-archives.com/release/upcoming",
+                      "last_success_at": "2030-01-01T00:00:00Z", "non_ma_ids": False, "ma_verification": True}
         self.store.set_checkpoint("upcoming_feed", checkpoint)
-        self.store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Synthetic Album",
-                           "source_system": "Heavy Music HQ", "source_url": checkpoint["source_url"],
+        self.store.upsert({"entity_type": "upcoming", "entity_id": "7", "name": "Synthetic Album",
+                           "source_system": "Metal-Archives", "source_url": "https://www.metal-archives.com/albums/B/A/7",
                            "band_name": "Synthetic Band", "expected_release_date": "2030-01-02",
                            "source_checked_at": checkpoint["last_success_at"], "is_upcoming": True},
-                          self.run, source="heavy_music_hq", review_pending=False)
+                          self.run, source="website", verified=True)
         self.store.finish_run(self.run)
         later = self.store.start_run("sheets_only")
         self.store.finish_run(later)
@@ -64,12 +64,32 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(summary["upcoming_feed"], checkpoint)
         self.assertEqual([part["entity_type"] for part in manifest["partitions"]], ["upcoming"])
         row = json_records(target / manifest["partitions"][0]["path"])[0]
-        self.assertIsNone(row["ma_url"])
+        self.assertEqual(row["ma_url"], "https://www.metal-archives.com/albums/B/A/7")
         self.assertNotIn("ma_release_id", row)
         self.assertNotIn("release_id", row)
-        self.assertEqual(row["verification_status"], "pending")
-        self.assertIsNone(row["last_checked"])
+        self.assertEqual(row["verification_status"], "verified")
+        self.assertIsNotNone(row["last_checked"])
         self.assertEqual(row["source_checked_at"], checkpoint["last_success_at"])
+
+    def test_other_calendar_is_archived_without_public_entities_or_history(self):
+        self.store.upsert({"entity_type": "upcoming", "entity_id": "hmq:fixture", "name": "Archived Synthetic",
+                           "source_system": "Heavy Music HQ", "source_url": "https://heavymusichq.com/calendar"}, self.run)
+        self.store.set_override("upcoming", "hmq:fixture", "ecommerce_primary_class", "Keep manual")
+        self.store.set_checkpoint("upcoming_feed", {"source_system": "Heavy Music HQ", "status": "success"})
+        target = self.root / "public"
+        manifest = export_catalog(self.store, target)
+        self.assertEqual(manifest["partitions"], [])
+        self.assertEqual(manifest["change_partitions"], [])
+        self.assertEqual(manifest["changes_total"], 0)
+        self.assertEqual(manifest["upcoming_feed"]["source_system"], "Metal-Archives")
+        self.assertEqual(json.loads((target / "changes.json").read_text()), [])
+        self.assertEqual(json.loads((target / "reviews.json").read_text()), [])
+        self.assertEqual(json.loads((target / "summary.json").read_text())["total_records"], 0)
+        self.assertEqual(json.loads((target / "summary.json").read_text())["weekly"]["new_upcoming_releases"], 0)
+        self.assertEqual(json.loads((target / "summary.json").read_text())["weekly"]["new_records"], 0)
+        self.assertEqual(self.store.summary()["total_records"], 1)
+        self.assertEqual(self.store.get("upcoming", "hmq:fixture")["ecommerce_primary_class"], "Keep manual")
+        self.assertEqual(len(list(self.store.iter_changes())), 1)
 
     def test_partitioned_export_roundtrip(self):
         for index in range(7):

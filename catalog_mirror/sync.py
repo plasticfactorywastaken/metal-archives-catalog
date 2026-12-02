@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .sources import SourceBlocked, SourceMissing, SourceUnavailable
-from .upcoming import run_upcoming_sync
+from .store import is_ma_album, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +75,109 @@ class SyncEngine:
     def _available(probe):
         return probe.get("available") is True or probe.get("status") in ("available", "ok", "healthy")
 
+    def _ma_upcoming_checkpoint(self, status, error=None, total=None):
+        prior = self.store.get_checkpoint("upcoming_feed", {})
+        if prior.get("source_system") not in (None, "Metal-Archives"):
+            self.store.set_checkpoint("archived_upcoming_feed:heavy_music_hq", prior)
+            prior = {}
+        timestamp = utcnow()
+        count = self.store.conn.execute("""SELECT COUNT(*) FROM entities WHERE entity_type='upcoming'
+            AND is_ma_album(entity_id,source_url)=1 AND active_status='active'
+            AND COALESCE(json_extract(data_json,'$.is_upcoming'),1)=1
+            AND json_extract(data_json,'$.expected_release_date')>=?""", (timestamp[:10],)).fetchone()[0]
+        value = {**prior, "requested_source": "metal_archives", "source_system": "Metal-Archives",
+                 "source_url": "https://www.metal-archives.com/release/upcoming",
+                 "status": status, "attempted_at": timestamp, "upcoming_count": count,
+                 "non_ma_ids": False, "ma_verification": True, "error": error,
+                 "parse_warnings": [], "last_success_at": prior.get("last_success_at")}
+        if total is not None:
+            value["source_record_count"] = total
+        if status == "success":
+            value.update(checked_at=timestamp, last_success_at=timestamp)
+        self.store.set_checkpoint("upcoming_feed", value)
+        return value
+
+    def run_upcoming(self, limit=None, seconds=None, run_id=None):
+        """Only MA upcoming discovery and matching album details; never a substitute feed."""
+        limit = int(limit if limit is not None else self.settings.get("max_records", 250))
+        seconds = float(seconds if seconds is not None else self.settings.get("upcoming_feed_seconds", 120))
+        if limit < 1 or seconds < 1:
+            raise ValueError("Limits must be positive")
+        own_run = run_id is None
+        run_id = run_id or self.store.start_run("metal_archives_upcoming")
+        deadline = time.monotonic() + seconds
+        cursor = self.store.get_checkpoint("discovery:upcoming", {})
+        if cursor.get("done"):
+            cursor = {}
+        processed = discovered = pages = verified = 0
+        errors, total, state = [], None, "success"
+        try:
+            while processed < limit and time.monotonic() < deadline:
+                # Always attempt the dedicated feed first. Its 403 stops this
+                # run before any detail request; it never probes bands/1.
+                if pages == 0 or not self.store.conn.execute("SELECT 1 FROM work_queue WHERE reason='ma_upcoming' LIMIT 1").fetchone():
+                    if cursor.get("done"):
+                        break
+                    records, next_cursor, total = self.website.discover_upcoming(cursor, min(limit, int(self.settings.get("discovery_page_size", 25))))
+                    for record in records:
+                        if record.get("_parse_error") or record.get("entity_type") != "release" or not is_ma_album(record.get("entity_id"), record.get("source_url")):
+                            errors.append("Upcoming discovery returned an invalid Metal-Archives album identity")
+                            continue
+                        self.enqueue(record, "ma_upcoming", 0)
+                        # An existing ordinary queue item still belongs to this
+                        # dedicated pass and must not be skipped after discovery.
+                        self.store.conn.execute("UPDATE work_queue SET reason='ma_upcoming' WHERE entity_type='release' AND entity_id=?", (str(record["entity_id"]),))
+                        self.store.conn.commit()
+                        discovered += 1
+                    cursor = next_cursor
+                    self.store.set_checkpoint("discovery:upcoming", cursor)
+                    pages += 1
+                job = self.store.conn.execute("SELECT * FROM work_queue WHERE reason='ma_upcoming' AND (last_attempt_run IS NULL OR last_attempt_run!=?) ORDER BY rowid LIMIT 1", (run_id,)).fetchone()
+                if job is None:
+                    if cursor.get("done") or pages >= limit:
+                        break
+                    continue
+                record = json.loads(job["record_json"])
+                if not is_ma_album(record.get("entity_id"), record.get("source_url")):
+                    raise SourceUnavailable("Retained upcoming job has an invalid MA identity")
+                self.store.conn.execute("UPDATE work_queue SET last_attempt_run=?,attempts=attempts+1 WHERE entity_type='release' AND entity_id=?", (run_id, record["entity_id"]))
+                self.store.conn.commit()
+                processed += 1
+                found = self.website.fetch("release", record["entity_id"], record.get("source_url"))
+                accepted = False
+                for item in found:
+                    if item.get("entity_type") not in {"release", "upcoming"} or str(item.get("entity_id")) != str(record["entity_id"]) or not is_ma_album(item.get("entity_id"), item.get("source_url")):
+                        continue
+                    if item.get("_discovery_only") or item.get("_parse_error"):
+                        continue
+                    if item["entity_type"] == "upcoming":
+                        item = {**item, "is_upcoming": True}
+                    self._accept(item, run_id, "website", True)
+                    accepted = accepted or item["entity_type"] == "release"
+                if not accepted:
+                    raise SourceUnavailable("Album detail did not confirm the requested MA ID")
+                verified += 1
+                self.store.conn.execute("DELETE FROM work_queue WHERE entity_type='release' AND entity_id=?", (record["entity_id"],))
+                self.store.conn.commit()
+        except (SourceUnavailable, OSError, ValueError) as exc:
+            state = "blocked" if isinstance(exc, SourceBlocked) else "unavailable"
+            errors.append(f"Metal-Archives upcoming: {type(exc).__name__}: {exc}")
+        remaining = self.store.conn.execute("SELECT COUNT(*) FROM work_queue WHERE reason='ma_upcoming'").fetchone()[0]
+        if state == "success" and (errors or remaining or not cursor.get("done")):
+            state = "partial"
+        checkpoint = self._ma_upcoming_checkpoint(state, "; ".join(errors) or None, total)
+        metrics = {"status": "success" if state == "success" else "partial", "api_status": "not_checked",
+                   "website_status": state, "upcoming_feed_status": state,
+                   "upcoming_feed_source": "Metal-Archives", "upcoming_feed_count": checkpoint["upcoming_count"],
+                   "upcoming_feed_failures": int(state in {"blocked", "unavailable"}),
+                   "records_discovered": discovered, "records_verified_directly": verified,
+                   "records_remaining": remaining, "estimated_coverage": None,
+                   "estimated_confidence": self.store.summary(public_only=True)["verification_ratio"],
+                   "error_summary": errors, "checkpoint": cursor}
+        if own_run:
+            self.store.finish_run(run_id, **metrics)
+        return {"run_id": run_id, "processed": processed, **metrics}
+
     def run(self, mode="test", limit=None, seconds=None):
         limit = int(limit or (5 if mode == "test" else self.settings.get("max_records", 250)))
         seconds = float(seconds or self.settings.get("max_seconds", 7200))
@@ -86,29 +189,22 @@ class SyncEngine:
                    "records_checked": 0, "records_verified_directly": 0,
                    "records_skipped": 0, "api_failures": 0, "website_failures": 0}
         errors, availability = [], {}
+        upcoming_status, upcoming_error = None, None
         feed_processed = 0
-        # The independent calendar gets its own attempt before either MA probe.
-        # A blocked MA host must not disable a permitted, unrelated source.
-        if self.settings.get("upcoming_feed_enabled", False):
-            try:
-                feed_settings = {**self.settings, "upcoming_feed_seconds": min(float(self.settings.get("upcoming_feed_seconds", 120)), seconds)}
-                feed = run_upcoming_sync(self.store, feed_settings, run_id=run_id)
-                metrics.update({key: value for key, value in feed.items() if key.startswith("upcoming_feed_")})
-                # Upserts include source entries plus retained-listing lifecycle
-                # checks; keep that count when finish_run writes MA job totals.
-                metrics["records_checked"] = self.store.conn.execute(
-                    "SELECT records_checked FROM sync_runs WHERE run_id=?", (run_id,)).fetchone()[0]
-                feed_processed = int(feed.get("processed", 0))
-                feed_errors = feed.get("error_summary") or []
-                if isinstance(feed_errors, str):
-                    feed_errors = [feed_errors]
-                errors.extend("upcoming calendar: " + str(error) for error in feed_errors)
-                if feed.get("status") != "success" and not feed_errors:
-                    errors.append("upcoming calendar: source refresh incomplete")
-            except (SourceUnavailable, OSError, ValueError) as exc:
-                metrics.update(upcoming_feed_status="failed", upcoming_feed_failures=1)
-                errors.append("upcoming calendar: " + type(exc).__name__)
+        if hasattr(self.website, "discover_upcoming"):
+            feed_result = self.run_upcoming(limit=limit, seconds=min(seconds, float(self.settings.get("upcoming_feed_seconds", 120))), run_id=run_id)
+            upcoming_status = feed_result["upcoming_feed_status"]
+            feed_processed = feed_result["processed"]
+            metrics["records_discovered_website"] += feed_result["records_discovered"]
+            metrics["records_verified_directly"] += feed_result["records_verified_directly"]
+            metrics["records_checked"] = self.store.conn.execute("SELECT records_checked FROM sync_runs WHERE run_id=?", (run_id,)).fetchone()[0]
+            errors.extend(feed_result["error_summary"])
         for name, source in (("api", self.api), ("website", self.website)):
+            if name == "website" and upcoming_status == "blocked":
+                availability[name] = False
+                metrics["website_status"] = "blocked"
+                metrics["website_failures"] += 1
+                continue
             result = {}
             try:
                 result = source.probe()
@@ -130,11 +226,9 @@ class SyncEngine:
                 errors.append("invalid seed: " + type(exc).__name__)
         if mode != "test":
             self._schedule_checks(run_id)
-        processed, pages = 0, 0
+        processed, pages = feed_processed, 0
         failed_discovery = set()
         discoveries = [("api", "api", self.api.discover), ("website", "website", self.website.discover)]
-        if hasattr(self.website, "discover_upcoming"):
-            discoveries.append(("upcoming", "website", self.website.discover_upcoming))
         try:
             while processed < limit and time.monotonic() < deadline:
                 # One small page per source per pass. Cursor advances only after durable enqueue.
@@ -159,10 +253,15 @@ class SyncEngine:
                                     errors.append(f"{discovery_name} invalid discovery: {type(exc).__name__}")
                                     self._record_error(record, run_id, "invalid_discovery", exc)
                             self.store.set_checkpoint(key, next_cursor)
+                            if discovery_name == "upcoming":
+                                upcoming_status = "success" if next_cursor.get("done") else "partial"
                             metrics["records_discovered_" + name] += len(records)
                             if total is not None:
                                 self.store.set_checkpoint("discovered_total:" + discovery_name, total)
                         except (SourceUnavailable, OSError, ValueError) as exc:
+                            if discovery_name == "upcoming":
+                                upcoming_status = "blocked" if isinstance(exc, SourceBlocked) else "unavailable"
+                                upcoming_error = str(exc)
                             errors.append(f"{name} discovery: {type(exc).__name__}")
                             metrics[name + "_failures"] += 1
                             failed_discovery.add(discovery_name)
@@ -256,9 +355,12 @@ class SyncEngine:
             metrics["band_coverage_denominator"] = total_bands
         metrics["checkpoint"] = {n:self.store.get_checkpoint("discovery:"+n,{}) for n,_,_ in discoveries}
         metrics["error_summary"] = errors[:100]
-        metrics["status"] = "partial" if errors or not all(availability.values()) or self.pending() else "success"
+        metrics["status"] = "partial" if errors or not all(availability.values()) or self.pending() or upcoming_status in {"partial", "blocked", "unavailable"} else "success"
+        upcoming_status = upcoming_status or "not_checked"
+        feed = self.store.public_upcoming_feed() if hasattr(self.website, "discover_upcoming") else self._ma_upcoming_checkpoint("not_checked", "The upcoming endpoint was not requested.")
+        metrics.update(upcoming_feed_status=upcoming_status, upcoming_feed_source="Metal-Archives", upcoming_feed_count=feed["upcoming_count"])
         self.store.finish_run(run_id, **metrics)
-        return {"run_id":run_id, "processed":processed + feed_processed, **metrics}
+        return {"run_id":run_id, "processed":processed, **metrics}
 
     def _accept(self, record, run_id, source, verified):
         if record.get("entity_type") == "song" and not self.settings.get("include_songs", True):

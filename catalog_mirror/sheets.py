@@ -7,7 +7,7 @@ import os
 import time
 from urllib.parse import quote
 
-from .store import canonical_json, utcnow
+from .store import PUBLIC_REVIEW_WHERE, canonical_json, utcnow
 
 ENTITY_TABS = {"Bands":"band", "Releases":"release", "Songs":"song", "Labels":"label",
                "Artists":"artist", "Relationships":"relationship", "Upcoming":"upcoming"}
@@ -49,15 +49,15 @@ def report_tables(store, row_limit=1000):
     tables = {}
     for title, entity_type in ENTITY_TABS.items():
         tables[title] = [HEADERS[title]] + [[scalar(row.get(c)) for c in HEADERS[title]]
-            for row in itertools.islice(store.iter_entities(entity_type), row_limit)]
+            for row in itertools.islice(store.iter_entities(entity_type, public_only=True), row_limit)]
     collections = {
-        "Changes": store.iter_changes(limit=row_limit),
+        "Changes": store.iter_changes(limit=row_limit, public_only=True),
         "Sync Runs": store.runs(limit=row_limit),
-        "Review Queue": (dict(r) for r in store.conn.execute("SELECT * FROM review_queue ORDER BY rowid DESC LIMIT ?", (row_limit,))),
+        "Review Queue": (dict(r) for r in store.conn.execute("SELECT * FROM review_queue WHERE " + PUBLIC_REVIEW_WHERE + " ORDER BY rowid DESC LIMIT ?", (row_limit,))),
     }
     for title, rows in collections.items():
         tables[title] = [HEADERS[title]] + [[scalar(row.get(c)) for c in HEADERS[title]] for row in rows]
-    summary = store.summary()
+    summary = store.summary(public_only=True)
     tables["Dashboard"] = [HEADERS["Dashboard"], ["Panel row limit per entity",row_limit],
         ["Complete data", "SQLite snapshot and partitioned exports"],
         ["Coverage interpretation", "Unknown until a reliable global source count exists"],

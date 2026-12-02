@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -33,6 +34,22 @@ COUNTERS = frozenset({
     "records_discovered", "records_checked", "records_inserted", "records_updated", "records_unchanged",
     "records_removed", "records_reappeared", "conflicts", "review_items",
 })
+PUBLIC_ENTITY_WHERE = "(entity_type!='upcoming' OR is_ma_album(entity_id,source_url)=1)"
+PUBLIC_REVIEW_WHERE = PUBLIC_ENTITY_WHERE + " AND NOT (entity_type='dataset' AND entity_id LIKE 'heavy_music_hq:%')"
+
+
+def is_ma_album(entity_id, source_url):
+    if not re.fullmatch(r"[1-9][0-9]*", str(entity_id)):
+        return False
+    try:
+        url = urlsplit(source_url or "")
+        parts = url.path.strip("/").split("/")
+        return (url.scheme in {"https", "http"} and url.hostname in {"www.metal-archives.com", "metal-archives.com"}
+                and not url.username and not url.password and url.port in (None, 443 if url.scheme == "https" else 80)
+                and len(parts) in (2, 4) and parts[0] == "albums" and parts[-1] == str(entity_id)
+                and all(part and part not in {".", ".."} for part in parts))
+    except (TypeError, ValueError):
+        return False
 
 
 def utcnow() -> str:
@@ -56,6 +73,7 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.path, timeout=30)
         self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("is_ma_album", 2, is_ma_album, deterministic=True)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
@@ -373,21 +391,25 @@ class Store:
         row = self.conn.execute("SELECT * FROM entities WHERE entity_type=? AND entity_id=?", (entity_type, str(entity_id))).fetchone()
         return self._flatten(row) if row else None
 
-    def iter_entities(self, entity_type: str | None = None):
+    def iter_entities(self, entity_type: str | None = None, public_only: bool = False):
         sql, params = "SELECT * FROM entities", []
         if entity_type:
             sql += " WHERE entity_type=?"
             params.append(entity_type)
+        if public_only:
+            sql += (" AND " if entity_type else " WHERE ") + PUBLIC_ENTITY_WHERE
         sql += " ORDER BY entity_type,entity_id"
         mappings = self.genre_mappings()
         for row in self.conn.execute(sql, params):
             yield self._flatten(row, mappings)
 
-    def iter_changes(self, run_id: str | None = None, limit: int | None = None):
+    def iter_changes(self, run_id: str | None = None, limit: int | None = None, public_only: bool = False):
         sql, params = "SELECT * FROM changes", []
         if run_id:
             sql += " WHERE run_id=?"
             params.append(run_id)
+        if public_only:
+            sql += (" AND " if run_id else " WHERE ") + PUBLIC_ENTITY_WHERE
         sql += " ORDER BY change_id DESC"
         if limit is not None:
             sql += " LIMIT ?"
@@ -409,16 +431,17 @@ class Store:
             result.append(value)
         return result
 
-    def summary(self, run_id: str | None = None) -> dict:
+    def summary(self, run_id: str | None = None, public_only: bool = False) -> dict:
         runs = self.runs(limit=None if run_id else 1)
         run = next((value for value in runs if value["run_id"] == run_id), {}) if run_id else (runs[0] if runs else {})
-        counts = {row[0]: row[1] for row in self.conn.execute("SELECT entity_type,COUNT(*) FROM entities GROUP BY entity_type")}
+        scope = " WHERE " + PUBLIC_ENTITY_WHERE if public_only else ""
+        counts = {row[0]: row[1] for row in self.conn.execute("SELECT entity_type,COUNT(*) FROM entities" + scope + " GROUP BY entity_type")}
         total = sum(counts.values())
-        verified = self.conn.execute("SELECT COUNT(*) FROM entities WHERE verification_status='verified'").fetchone()[0]
-        unresolved = self.conn.execute("SELECT COUNT(*) FROM review_queue WHERE review_status='unresolved'").fetchone()[0]
+        verified = self.conn.execute("SELECT COUNT(*) FROM entities WHERE verification_status='verified'" + (" AND " + PUBLIC_ENTITY_WHERE if public_only else "")).fetchone()[0]
+        unresolved = self.conn.execute("SELECT COUNT(*) FROM review_queue WHERE review_status='unresolved'" + (" AND " + PUBLIC_REVIEW_WHERE if public_only else "")).fetchone()[0]
         changes = {}
         if run:
-            changes = {row[0]: row[1] for row in self.conn.execute("SELECT change_type,COUNT(DISTINCT entity_type || ':' || entity_id) FROM changes WHERE run_id=? GROUP BY change_type", (run["run_id"],))}
+            changes = {row[0]: row[1] for row in self.conn.execute("SELECT change_type,COUNT(DISTINCT entity_type || ':' || entity_id) FROM changes WHERE run_id=?" + (" AND " + PUBLIC_ENTITY_WHERE if public_only else "") + " GROUP BY change_type", (run["run_id"],))}
         summary = {
             "total_records": total,
             "entity_counts": counts,
@@ -434,7 +457,7 @@ class Store:
             "latest_run": run,
             "weekly": {
                 "records_checked": run.get("records_checked", 0),
-                "new_records": run.get("records_inserted", 0),
+                "new_records": changes.get("new", 0) if public_only else run.get("records_inserted", 0),
                 "updated_records": run.get("records_updated", 0),
                 "removed_records": run.get("records_removed", 0),
                 "reappeared_records": run.get("records_reappeared", 0),
@@ -454,15 +477,26 @@ class Store:
         }
         if run:
             summary["weekly"]["upcoming_now_released"] = self.conn.execute(
-                "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='upcoming_released'", (run["run_id"],)
+                "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='upcoming_released'" + (" AND " + PUBLIC_ENTITY_WHERE if public_only else ""), (run["run_id"],)
             ).fetchone()[0]
             summary["weekly"]["new_upcoming_releases"] = self.conn.execute(
-                "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='new' AND ((entity_type='upcoming' AND COALESCE(json_extract(new_value,'$.is_upcoming'),1)=1) OR (entity_type='release' AND json_extract(new_value,'$.is_upcoming')=1))", (run["run_id"],)
+                "SELECT COUNT(DISTINCT entity_id) FROM changes WHERE run_id=? AND change_type='new' AND ((entity_type='upcoming' AND COALESCE(json_extract(new_value,'$.is_upcoming'),1)=1) OR (entity_type='release' AND json_extract(new_value,'$.is_upcoming')=1))" + (" AND " + PUBLIC_ENTITY_WHERE if public_only else ""), (run["run_id"],)
             ).fetchone()[0]
         upcoming_feed = self.get_checkpoint("upcoming_feed")
+        if public_only:
+            upcoming_feed = self.public_upcoming_feed()
         if isinstance(upcoming_feed, dict):
             summary["upcoming_feed"] = upcoming_feed
         return summary
+
+    def public_upcoming_feed(self):
+        value = self.get_checkpoint("upcoming_feed", {})
+        if value.get("requested_source") == "metal_archives" or value.get("source_system") == "Metal-Archives":
+            return value
+        return {"requested_source": "metal_archives", "source_system": "Metal-Archives",
+                "source_url": "https://www.metal-archives.com/release/upcoming", "status": "not_checked",
+                "last_success_at": None, "upcoming_count": 0, "non_ma_ids": False,
+                "ma_verification": True, "error": "Metal-Archives upcoming access has not been confirmed; no alternate feed is published."}
 
     def backup(self, target: str | Path):
         """Consistent SQLite snapshot, including data committed into the WAL."""

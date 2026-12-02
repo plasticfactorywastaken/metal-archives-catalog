@@ -1,11 +1,13 @@
-name: Refresh upcoming albums
+name: Refresh Metal-Archives upcoming albums
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - '.github/workflows/upcoming.yml'
-      - 'catalog_mirror/upcoming.py'
+      - 'catalog_mirror/sync.py'
+      - 'catalog_mirror/cli.py'
+      - 'config/settings.json'
 permissions:
   contents: write
   actions: read
@@ -40,9 +42,9 @@ jobs:
       - name: Restore newest published catalog
         id: restore
         run: python scripts/cloud_state.py restore
-      - name: Refresh public upcoming album calendar
+      - name: Check Metal-Archives upcoming releases and publish source status
         id: refresh
-        run: python -m catalog_mirror sync-upcoming
+        run: python -m catalog_mirror sync-upcoming --seconds 120
       - name: Persist catalog and source checkpoint
         if: always() && steps.restore.outcome == 'success'
         run: python scripts/cloud_state.py publish
